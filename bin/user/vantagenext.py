@@ -550,11 +550,14 @@ class EthernetWrapper(BaseWrapper):
 #                                  even second it is the console's state as
 #                                  of, an epoch (loop_batch).  Protocol 2:
 #                                  mask 4, both packets in every frame.
-#   ADVDMP <after> <max> [4|12|28] the archive records after an epoch, each
+#                                  Protocol 5: mask 36, those and the
+#                                  packet's finer radiation and UV.
+#   ADVDMP <after> <max> [4|12|28|60]
+#                                  the archive records after an epoch, each
 #                                  with the epoch that ends its interval
 #                                  (archive_records); 4, protocol 2's
 #                                  records; 12, protocol 3's; 28, protocol
-#                                  4's.
+#                                  4's; 60, protocol 5's.
 #   ADVTIME                        the console's clock, as an epoch
 #                                  (_ask_time).  Nothing sets it.
 #
@@ -683,6 +686,41 @@ class EthernetWrapper(BaseWrapper):
 # its own: a record whose listening block is not used and whose reception
 # block is has the station's interval and the reception block's figures.
 #
+# Protocol 5, asked of a connection whose console said 5 or more
+# (AdvantageWrapper.wants_protocol_5), gives radiation and UV finer than a
+# Davis console's whole W/m2 and tenths of an index, in the record and in
+# LOOP.  Each new field is 2 bytes, signed, low byte first, radiation in
+# tenths of a W/m2 and UV in hundredths of an index, a dash (0x7FFF) where
+# the console has no reading; the console holds each to 0 to 32,766.
+#
+#   A record is ADVANTAGE_RECORD_5 bytes: protocol 4's first 138, then the
+#   means block's 8 (radiation's mean at 138, UV's mean at 140, radiation's
+#   high at 142, UV's high at 144: the mean and the highest of the
+#   interval's readings, each converted once), then the epoch at 146.  A
+#   sensor's mean and high are taken together or neither: with neither a
+#   dash they are the record's radiation and highRadiation, or UV and
+#   highUV, in place of the Davis values, or where the Davis field was a
+#   dash; with either a dash both are left as the Davis decoding left them
+#   (a finer high beside a Davis mean could be below it).  So a console that
+#   does not yet serve UV finer, whose two UV fields are dashes, gives the
+#   Davis UV.  A dash does not remove a value, as protocol 2's does.
+#
+#   A LOOP frame is ADVANTAGE_FRAME_5 bytes, asked for with ADVLOOP's 36:
+#   protocol 2's first 250, then the packet's radiation at 250 and its UV at
+#   252, the epoch at 254 and the CRC at 258.  Each field that is not a dash
+#   is the packet's radiation or UV; a dash leaves the Davis value.
+#
+# A field that is neither a dash nor 0 to 32,766 is a fault in the console,
+# and so in a record is a sensor's high below its mean (the console makes
+# both from the same readings).
+# In a record the whole means block is then not used, and a line says so
+# (_means_block), each record: the check is the block's own, as the
+# listening block's and the reception block's are theirs.  In a frame
+# neither field is used, the packet is yielded with its Davis values, and
+# the line is written once for a connection (loop_fields_logged, below): a
+# frame comes every two seconds.  A console that says 5 and refuses 36 or 60
+# is not asked for an older form.
+#
 # ADVID, after every open (_identify).  It is the guard against type =
 # advantage pointed at a Davis console or a WeatherLinkIP, which answer a line
 # they do not know with the two bytes an advantage console's own reply begins
@@ -772,11 +810,19 @@ class EthernetWrapper(BaseWrapper):
 #   console_protocol     the number the console said when this connection was
 #                        opened (set by openPort after ADVID); None with no
 #                        connection (_drop, closePort).  It decides the
-#                        requests' form and the frames' size (wants_protocol_2,
-#                        frame_size), the wake-up's drain included, and the
-#                        download's request and its records' size
-#                        (wants_protocol_4 and wants_protocol_3 with
-#                        wants_protocol_2).
+#                        requests' form and the frames' size (wants_protocol_5
+#                        and wants_protocol_2, frame_size), the wake-up's
+#                        drain included, and the download's request and its
+#                        records' size (wants_protocol_5, wants_protocol_4
+#                        and wants_protocol_3 with wants_protocol_2).
+#   loop_fields_logged   whether this connection has said that a protocol 5
+#                        frame's radiation and UV were not used.  False when
+#                        the port is made and with no connection (_drop, which
+#                        every new connection begins with, and closePort);
+#                        True from the line
+#                        (AdvantageProtocol._unpack_combined) until the
+#                        connection ends.  It decides only whether the line is
+#                        written: every such frame is handled the same.
 #
 # The base wake-up's flush and its second, "rude" read are not here: they are
 # for a console that may be asleep, on a stream with no way to tell a packet
@@ -815,15 +861,17 @@ class EthernetWrapper(BaseWrapper):
 # before it and says nothing, so what goes by while WeeWX restarts the driver
 # is neither sent again nor counted.
 
-# The size of a stamped LOOP frame, in protocol 1 and in protocol 2, and of a
-# stamped archive record, in protocols 1, 2, 3 and 4; the most records one ADVDMP
-# brings; and the protocol numbers.
+# The size of a stamped LOOP frame, in protocol 1, in protocols 2 to 4 and in
+# protocol 5, and of a stamped archive record, in protocols 1, 2, 3, 4 and 5;
+# the most records one ADVDMP brings; and the protocol numbers.
 ADVANTAGE_FRAME = 105
 ADVANTAGE_FRAME_2 = 256
+ADVANTAGE_FRAME_5 = 260
 ADVANTAGE_RECORD = 56
 ADVANTAGE_RECORD_2 = 80
 ADVANTAGE_RECORD_3 = 86
 ADVANTAGE_RECORD_4 = 142
+ADVANTAGE_RECORD_5 = 150
 ADVANTAGE_DMP_MAX = 512
 # The seconds from one LOOP frame's stamp to the next: the console makes a
 # frame for every even second.
@@ -838,11 +886,14 @@ ADVANTAGE_BEAT = 2
 # which protocol 3's records are asked for (wants_protocol_3): a console that
 # says 2 is still asked for protocol 2's.  ADVANTAGE_PROTOCOL_4 is the number
 # from which protocol 4's records are asked for (wants_protocol_4): a console
-# that says 3 is still asked for protocol 3's.
+# that says 3 is still asked for protocol 3's.  ADVANTAGE_PROTOCOL_5 is the
+# number from which protocol 5's records and frames are asked for
+# (wants_protocol_5): a console that says 4 is still asked for protocol 4's.
 ADVANTAGE_PROTOCOL_MIN = 1
 ADVANTAGE_PROTOCOL_2 = 2
 ADVANTAGE_PROTOCOL_3 = 3
 ADVANTAGE_PROTOCOL_4 = 4
+ADVANTAGE_PROTOCOL_5 = 5
 # Each station's reception in a protocol 4 record, by its transmitter ID: a
 # percentage, as WeeWX's own rxCheckPercent is.  Registered when this module
 # is imported, which weewxd does and "weectl report run" does not.
@@ -873,6 +924,7 @@ class AdvantageWrapper(EthernetWrapper):
     _awaiting = False
     _last_connect_at = None
     _connect_logged_at = None
+    loop_fields_logged = False
     # The protocol number the console said when this connection was opened;
     # None with no connection.
     console_protocol = None
@@ -883,7 +935,8 @@ class AdvantageWrapper(EthernetWrapper):
                  loop_request_set=False):
         # No pause after a write: that is for a WeatherLinkIP.
         super().__init__(host, port, timeout, 0.0, wait_before_retry, command_delay)
-        # Whether weewx.conf sets loop_request, which protocol 2 does not use.
+        # Whether weewx.conf sets loop_request, which protocol 2 and later do
+        # not use.
         self.loop_request_set = loop_request_set
 
     def wants_protocol_2(self):
@@ -904,8 +957,18 @@ class AdvantageWrapper(EthernetWrapper):
         wants_protocol_3."""
         return self.console_protocol is not None and self.console_protocol >= ADVANTAGE_PROTOCOL_4
 
+    def wants_protocol_5(self):
+        """Whether this connection's records and LOOP frames are asked for
+        in protocol 5's form: its console said ADVANTAGE_PROTOCOL_5 or more.
+        False with no connection.  The record's first 138 bytes are protocol
+        4's and the frame's first 250 protocol 2's."""
+        return self.console_protocol is not None and self.console_protocol >= ADVANTAGE_PROTOCOL_5
+
     def frame_size(self):
-        """The size of the LOOP frames this connection is sent."""
+        """The size of the LOOP frames this connection is sent, which is
+        the size its batches ask for (AdvantageProtocol.loop_batch)."""
+        if self.wants_protocol_5():
+            return ADVANTAGE_FRAME_5
         return ADVANTAGE_FRAME_2 if self.wants_protocol_2() else ADVANTAGE_FRAME
 
     def connected(self):
@@ -919,6 +982,7 @@ class AdvantageWrapper(EthernetWrapper):
         self._partial = b''
         self._awaiting = False
         self.console_protocol = None
+        self.loop_fields_logged = False
         if self.socket is not None:
             try:
                 self.socket.close()
@@ -1004,6 +1068,7 @@ class AdvantageWrapper(EthernetWrapper):
         self._partial = b''
         self._awaiting = False
         self.console_protocol = None
+        self.loop_fields_logged = False
         super().closePort()
 
     def resync(self, why):
@@ -5503,9 +5568,21 @@ extra_sensors = {
 # LOOP frame (52 bytes, at 198) and in an archive record (24 bytes, at 52):
 # signed, low byte first, each field's dash the largest value of its size.
 # Each value replaces the Davis one of the same name; a dash removes it.
+# Protocol 5's radiation and UV are decoded by the same functions, and there
+# a dash leaves the Davis value (_means_block, _unpack_combined).
 
 def _block_tenths(raw):
     return raw / 10.0 if raw != 0x7fff else None
+
+
+def _block_hundredths(raw):
+    return raw / 100.0 if raw != 0x7fff else None
+
+
+def _means_field_allowed(raw):
+    # A protocol 5 radiation or UV field as the console sends it: a dash, or
+    # held to 0 to 32,766.
+    return raw == 0x7fff or 0 <= raw <= 32766
 
 
 def _block_ten_thousandths(raw):
@@ -5932,10 +6009,13 @@ class AdvantageProtocol:
         self.port.wakeup_console(self.max_tries)
 
         # The form is the connection's, decided once for the batch: protocol
-        # 2's frame (both packets and the block) or loop_request's packets.
+        # 5's frame (protocol 2's and the finer radiation and UV), protocol
+        # 2's (both packets and the block) or loop_request's packets.  The
+        # size is the port's, which its wake-up reads past waiting frames by.
         combined = self.port.wants_protocol_2()
-        size = ADVANTAGE_FRAME_2 if combined else ADVANTAGE_FRAME
-        mask = 4 if combined else self.loop_request
+        size = self.port.frame_size()
+        mask = (36 if self.port.wants_protocol_5()
+                else 4 if combined else self.loop_request)
         # With the last stamp received, the console first sends the frames it
         # holds with a later one: those missed across a download or a reopen.
         if self._last_stamp is None:
@@ -6010,7 +6090,8 @@ class AdvantageProtocol:
         return _buffer, epoch
 
     def _unpack_combined(self, frame, epoch):
-        """One LOOP packet from a protocol 2 frame: LOOP1 at 0, LOOP2 at 99,
+        """One LOOP packet from a protocol 2 frame, or a protocol 5 frame,
+        which is known by its length: LOOP1 at 0, LOOP2 at 99,
         the block at 198 (the two Davis CRCs are not checked: the frame's
         covers every byte).  Where LOOP2 carries a field its reading is taken,
         a blank included: LOOP1's blank wind speed is 0, a calm, where
@@ -6018,11 +6099,13 @@ class AdvantageProtocol:
         LOOP1 gives the fields only it has.  The rain is worked out once,
         from the merged packet, after both halves have decoded: a frame that
         cannot be decoded leaves the rain's baseline where it was.  Then the
-        block's finer values replace the Davis ones."""
+        block's finer values replace the Davis ones, and last a protocol 5
+        frame's radiation and UV, where they are not a dash: see "An
+        advantage console"."""
         # Which half is which is what the merge rests on: a frame whose halves
         # are not LOOP1 then LOOP2 cannot be decoded.
         if frame[4] != 0 or frame[103] != 1:
-            raise weewx.WeeWxIOError("protocol 2 frame with packet types %d and %d, not 0 and 1"
+            raise weewx.WeeWxIOError("LOOP frame with packet types %d and %d, not 0 and 1"
                                      % (frame[4], frame[103]))
         station = self.station
         loop1 = station._unpackLoopPacket(frame[0:95], stamp=epoch, rain=False)
@@ -6031,6 +6114,20 @@ class AdvantageProtocol:
         loop_packet.update(loop2)
         station._add_rain(loop_packet)
         _apply_block(loop_packet, frame[198:250], loop_block, station.hardware_type)
+        if len(frame) == ADVANTAGE_FRAME_5:
+            fields = struct.unpack_from("<hh", frame, 250)
+            if all(_means_field_allowed(field) for field in fields):
+                radiation, uv = _block_tenths(fields[0]), _block_hundredths(fields[1])
+                # A dash leaves the Davis value.
+                if radiation is not None:
+                    loop_packet['radiation'] = radiation
+                if uv is not None:
+                    loop_packet['UV'] = uv
+            elif not self.port.loop_fields_logged:
+                self.port.loop_fields_logged = True
+                log.error("LOOP: the frame stamped %d has a radiation and a UV the console's "
+                          "rules do not allow (%d and %d).  They are not used.  This is said "
+                          "once for a connection.", epoch, *fields)
         return loop_packet
 
     def archive_records(self, since_ts, progress_fn=None):
@@ -6054,17 +6151,22 @@ class AdvantageProtocol:
             self.port.wakeup_console(self.max_tries)
             # The connection's form, as for LOOP: protocol 2's records carry
             # the block of finer values, protocol 3's the listening block
-            # after it and protocol 4's the reception block after that; a
+            # after it, protocol 4's the reception block after that and
+            # protocol 5's the means block after that; a
             # console is asked for the newest it said it serves, and NAKs a
             # third parameter it does not know.
             blocks = self.port.wants_protocol_2()
             listening = self.port.wants_protocol_3()
             reception = self.port.wants_protocol_4()
-            size = (ADVANTAGE_RECORD_4 if reception
+            means = self.port.wants_protocol_5()
+            size = (ADVANTAGE_RECORD_5 if means
+                    else ADVANTAGE_RECORD_4 if reception
                     else ADVANTAGE_RECORD_3 if listening
                     else ADVANTAGE_RECORD_2 if blocks else ADVANTAGE_RECORD)
             try:
-                if reception:
+                if means:
+                    self.port.send_data(b"ADVDMP %d %d 60\n" % (after, ADVANTAGE_DMP_MAX))
+                elif reception:
                     self.port.send_data(b"ADVDMP %d %d 28\n" % (after, ADVANTAGE_DMP_MAX))
                 elif listening:
                     self.port.send_data(b"ADVDMP %d %d 12\n" % (after, ADVANTAGE_DMP_MAX))
@@ -6137,6 +6239,10 @@ class AdvantageProtocol:
                     _stations = self._reception_block(_record_string, epoch)
                     if _stations is not None:
                         self._apply_reception(_record, _stations)
+                if means:
+                    _finer = self._means_block(_record_string, epoch)
+                    if _finer is not None:
+                        _record.update(_finer)
                 yield _record
             if not more:
                 return
@@ -6184,6 +6290,32 @@ class AdvantageProtocol:
         log.error("ADVDMP: the record stamped %d has a reception block the console's rules "
                   "do not allow (%s).  It is not used.", epoch, wrong)
         return None
+
+    @staticmethod
+    def _means_block(record, epoch):
+        """The finer values of a protocol 5 record's means block, by the
+        record's names for them: radiation and highRadiation where neither
+        of radiation's two fields is a dash, UV and highUV where neither of
+        UV's is; or None, with a line, for a block the console's own rules
+        do not allow, which is not used at all: see "An advantage
+        console"."""
+        fields = struct.unpack_from("<hhhh", record, 138)
+        # A high below its mean, neither a dash, is outside the rules too:
+        # radiation's are fields 0 and 2, UV's 1 and 3.
+        below = any(0x7fff not in (fields[at], fields[at + 2]) and fields[at + 2] < fields[at]
+                    for at in (0, 1))
+        if below or not all(_means_field_allowed(field) for field in fields):
+            log.error("ADVDMP: the record stamped %d has a means block the console's rules "
+                      "do not allow (%d, %d, %d and %d).  It is not used.", epoch, *fields)
+            return None
+        radiation, uv = _block_tenths(fields[0]), _block_hundredths(fields[1])
+        high_radiation, high_uv = _block_tenths(fields[2]), _block_hundredths(fields[3])
+        finer = {}
+        if radiation is not None and high_radiation is not None:
+            finer['radiation'], finer['highRadiation'] = radiation, high_radiation
+        if uv is not None and high_uv is not None:
+            finer['UV'], finer['highUV'] = uv, high_uv
+        return finer
 
     @staticmethod
     def _apply_reception(archive_record, stations):

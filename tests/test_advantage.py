@@ -32,8 +32,9 @@ import pytest
 from common import (ACK, ADV_E, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrapper, Waiting,
                     advdmp_reads, advdmp_reply, advtime_reads, advtime_reply, archive_page,
                     archive_record_at,
-                    bare_station, make_block, make_combined_frame, make_frame, make_loop1,
-                    make_loop2, make_record_2, make_record_3, make_record_4, make_stamped_record,
+                    bare_station, make_block, make_combined_frame, make_frame, make_frame_5,
+                    make_loop1, make_loop2, make_record_2, make_record_3, make_record_4,
+                    make_record_5, make_stamped_record, means_block,
                     reply_reads, setup_reads, waiting_frames, with_crc)
 
 import vantagenext
@@ -2372,6 +2373,25 @@ def record_4(epoch, stations=None, listened=300, interval_secs=300, iss_secs=300
                          {2: (1, 114, 114, 0)} if stations is None else stations, epoch)
 
 
+def record_5(epoch, means=(), stations=None, listened=300, interval_secs=300, iss_secs=300,
+             block=None, **overrides):
+    """A protocol 5 record; `means` is the means block's fields in order
+    (those not given are dashes); with no stations given, ID 2 is the ISS
+    and was heard in full."""
+    return make_record_5(archive_record_at(datetime.datetime.fromtimestamp(epoch), **overrides),
+                         make_block(vantagenext.record_block, **(block or {})),
+                         listened, interval_secs, iss_secs,
+                         {2: (1, 114, 114, 0)} if stations is None else stations,
+                         means_block(*means), epoch)
+
+
+def combined_5(epoch, radiation=0x7fff, uv=0x7fff, loop1=None, loop2=None, block=None):
+    """A protocol 5 frame: as combined(), with the packet's finer radiation
+    and UV (one not given is the dash)."""
+    return make_frame_5(make_loop1(**(loop1 or {})), make_loop2(**(loop2 or {})),
+                        make_block(vantagenext.loop_block, **(block or {})), radiation, uv, epoch)
+
+
 def apply(block, data, hardware_type=16, packet=None):
     packet = {} if packet is None else packet
     vantagenext._apply_block(packet, data, block, hardware_type)
@@ -2443,29 +2463,38 @@ class TestTheConnectionsProtocol:
     """The port knows its connection's protocol number, through the real
     openPort and ADVID, and the requests and sizes follow it."""
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3])
-    def test_the_loop_request_and_frame_follow_the_number(self, monkeypatch, protocol):
-        two = protocol >= 2
-        sent = (combined(ADV_E + 2, loop2=dict(outTemp=702)) if two
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6])
+    @pytest.mark.parametrize('last_stamp', [None, ADV_E])
+    def test_the_loop_request_and_frame_follow_the_number(self, monkeypatch, protocol,
+                                                          last_stamp):
+        two, five = protocol >= 2, protocol >= 5
+        sent = (combined_5(ADV_E + 2, loop2=dict(outTemp=702)) if five
+                else combined(ADV_E + 2, loop2=dict(outTemp=702)) if two
                 else make_frame(make_loop2(outTemp=702), ADV_E + 2))
+        assert len(sent) == (260 if five else 256 if two else 105)
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % protocol, b'\n\r', ACK, sent])
         wrapper.openPort()
         assert wrapper.console_protocol == protocol and wrapper.wants_protocol_2() == two
-        assert wrapper.frame_size() == (256 if two else 105)
+        assert wrapper.wants_protocol_5() == five
+        assert wrapper.frame_size() == len(sent)
         station = bare_station(port=wrapper, loop_request=3)
+        station.protocol._last_stamp = last_stamp
         got = list(station.protocol.loop_batch(1))
         assert [(p['dateTime'], p['outTemp']) for p in got] == [(ADV_E + 2, pytest.approx(70.2))]
-        assert made[0].sent[2:] == [b'\n', b'ADVLOOP 4 1\n' if two else b'ADVLOOP 3 1\n']
+        assert made[0].sent[2:] == [b'\n', b'ADVLOOP %d 1%s\n' % (
+            36 if five else 4 if two else 3, b' %d' % ADV_E if last_stamp else b'')]
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5])
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6])
     def test_the_download_request_and_records_follow_the_number(self, monkeypatch, protocol):
-        two, three, four = protocol >= 2, protocol >= 3, protocol >= 4
-        sent = (record_4(ADV_E, block=dict(outHumidity=456), outTemp=710) if four
+        two, three, four, five = protocol >= 2, protocol >= 3, protocol >= 4, protocol >= 5
+        sent = (record_5(ADV_E, block=dict(outHumidity=456), outTemp=710) if five
+                else record_4(ADV_E, block=dict(outHumidity=456), outTemp=710) if four
                 else record_3(ADV_E, block=dict(outHumidity=456), outTemp=710) if three
                 else record_2(ADV_E, block=dict(outHumidity=456), outTemp=710) if two
                 else make_stamped_record(archive_record_at(
                     datetime.datetime.fromtimestamp(ADV_E), outTemp=710), ADV_E))
-        assert len(sent) == (142 if four else 86 if three else 80 if two else 56)
+        assert len(sent) == (150 if five else 142 if four else 86 if three else 80 if two
+                             else 56)
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % protocol, b'\n\r', ACK]
                                    + advdmp_reply([sent], False))
         wrapper.openPort()
@@ -2475,11 +2504,14 @@ class TestTheConnectionsProtocol:
         # The Davis record's 0 %, or the block's 45.6.
         assert got[0]['outHumidity'] == pytest.approx(45.6 if two else 0.0)
         assert wrapper.wants_protocol_3() == three and wrapper.wants_protocol_4() == four
+        assert wrapper.wants_protocol_5() == five
         assert made[0].sent[2:] == [b'\n', b'ADVDMP %d 512%s\n' % (
-            ADV_E - 300, b' 28' if four else b' 12' if three else b' 4' if two else b'')]
+            ADV_E - 300, b' 60' if five else b' 28' if four else b' 12' if three
+            else b' 4' if two else b'')]
 
     @pytest.mark.parametrize('protocol, options, logged', [
         (2, {'loop_request': '3'}, True), (3, {'loop_request': '1'}, True),
+        (5, {'loop_request': '3'}, True),
         (2, {}, False), (1, {'loop_request': '3'}, False)])
     def test_loop_request_is_said_to_be_unused_only_when_set_and_unused(
             self, monkeypatch, caplog, protocol, options, logged):
@@ -2501,12 +2533,19 @@ class TestTheConnectionsProtocol:
             wrapper.read(2)
         assert wrapper.console_protocol is None and not wrapper.wants_protocol_2()
         assert not wrapper.wants_protocol_3() and not wrapper.wants_protocol_4()
+        assert not wrapper.wants_protocol_5()
         assert wrapper.frame_size() == 105
         # Closed.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 2])
         wrapper.openPort()
         wrapper.closePort()
         assert wrapper.console_protocol is None and not wrapper.wants_protocol_2()
+        # Closed, after it said that a frame's finer fields were not used.
+        wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 5])
+        wrapper.openPort()
+        wrapper.loop_fields_logged = True
+        wrapper.closePort()
+        assert not wrapper.loop_fields_logged and not wrapper.wants_protocol_5()
         # An ADVID that fails, on a port whose last connection said 2.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 2],
                                    [b'\n\r', b'\n\rOK\n\rother 1 2 3\n\r'])
@@ -3271,7 +3310,7 @@ class TestTheCombinedFrame:
                                   make_block(vantagenext.loop_block), E + 4)
         station, got = self.batch([combined(E + 2), odd, combined(E + 6)])
         assert [p['dateTime'] for p in got] == [E + 2, E + 6]
-        assert ('LOOP frame stamped %d could not be decoded: protocol 2 frame with packet types '
+        assert ('LOOP frame stamped %d could not be decoded: LOOP frame with packet types '
                 '%d and %d, not 0 and 1' % (E + 4, first, second)) in caplog.text
 
     def test_a_frame_that_fails_its_crc_ends_the_batch_at_the_stamp_before(self, caplog):
@@ -3301,3 +3340,489 @@ class TestTheCombinedFrame:
         # The dump's derived values are worked from the finer humidity and wind.
         assert r['dewpoint'] == pytest.approx(weewx.wxformulas.dewpointF(45.0, 45.6))
         assert r['windchill'] == pytest.approx(weewx.wxformulas.windchillF(45.0, 10.4))
+
+
+# ===============================================================================
+#          Protocol 5: radiation and UV finer, in the record and in LOOP
+# ===============================================================================
+
+class TestProtocol5Records:
+    """A console that says 5 sends, after the reception block, the
+    interval's radiation and UV as finer means and finer highs; a sensor's
+    two are the record's values where neither is a dash."""
+
+    E = ADV_E
+    # The Davis fields beside the block, raw: 60 and 63 W/m2, 3.4 and 4.0.
+    DAVIS = dict(radiation=60, highRadiation=63, UV=34, highUV=40)
+    DAVIS_READ = dict(radiation=60.0, highRadiation=63.0, UV=3.4, highUV=4.0)
+    DAVIS_DASHES = dict(radiation=0x7fff, highRadiation=0x7fff, UV=0xff, highUV=0xff)
+    NAMES = ('radiation', 'UV', 'highRadiation', 'highUV')
+
+    def download(self, records, console_protocol=5, **attrs):
+        attrs.setdefault('iss_id', 2)
+        station = station_on(advdmp_reads(records), console_protocol=console_protocol, **attrs)
+        return list(station.protocol.archive_records(self.E - 300))
+
+    def four(self, record):
+        return {name: record.get(name) for name in self.NAMES}
+
+    def test_the_specifications_bytes(self):
+        # Readings of counts 32, 33, 33, 34, 35 and 36: a mean of 59.5 W/m2
+        # and a high of 63.3; UV 3.45 and 4.00.
+        built = make_record_5(b'\x00' * 52, SPEC_RECORD_BLOCK, 300, 300, 300,
+                              {2: (1, 113, 114, 0)}, means_block(595, 345, 633, 400), ADV_E)
+        assert len(built) == 150
+        assert built[138:146] == bytes.fromhex('5302590179029001')
+        assert built[146:] == bytes.fromhex('C09EF96A')
+        assert built[:138] == make_record_4(b'\x00' * 52, SPEC_RECORD_BLOCK, 300, 300, 300,
+                                            {2: (1, 113, 114, 0)}, ADV_E)[:138]
+        # A dark interval, the largest radiation, and no reading.
+        assert means_block(18, DASH, 18, DASH) == bytes.fromhex('1200FF7F1200FF7F')
+        assert means_block(17824)[:2] == bytes.fromhex('A045')
+        assert means_block() == bytes.fromhex('FF7F' * 4)
+
+    @pytest.mark.parametrize('means, read', [
+        ((595, 345, 633, 400), dict(radiation=59.5, UV=3.45, highRadiation=63.3, highUV=4.0)),
+        ((18, 0, 18, 0), dict(radiation=1.8, UV=0.0, highRadiation=1.8, highUV=0.0)),
+        ((17824, 1983, 17824, 1983),
+         dict(radiation=1782.4, UV=19.83, highRadiation=1782.4, highUV=19.83)),
+        # The edges of what the console sends.
+        ((0, 32766, 32766, 32766),
+         dict(radiation=0.0, UV=327.66, highRadiation=3276.6, highUV=327.66)),
+    ])
+    @pytest.mark.parametrize('davis', [DAVIS, DAVIS_DASHES])
+    def test_the_blocks_values_are_the_records(self, means, read, davis, caplog):
+        # Beside a Davis value or a Davis dash alike.
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_5(self.E, means, **davis)])
+        assert self.four(record) == pytest.approx(read)
+        assert all(isinstance(record[name], float) for name in self.NAMES)
+        assert lines(caplog) == []
+
+    def test_a_dash_leaves_the_record_as_the_davis_decoding_left_it(self, caplog):
+        # Every field a dash, as UV's two are until the console serves UV
+        # finer: the Davis values, or no key at all where the Davis field is
+        # a dash too.
+        with caplog.at_level(logging.INFO):
+            (kept,) = self.download([record_5(self.E, **self.DAVIS)])
+            (none,) = self.download([record_5(self.E, **self.DAVIS_DASHES)])
+        assert self.four(kept) == pytest.approx(self.DAVIS_READ)
+        assert not set(self.NAMES) & set(none)
+        assert lines(caplog) == []
+
+    @pytest.mark.parametrize('means, finer', [
+        ((DASH, 345, 633, 400), ('UV', 'highUV')),                 # radiation's mean
+        ((595, 345, DASH, 400), ('UV', 'highUV')),                 # radiation's high
+        ((595, DASH, 633, 400), ('radiation', 'highRadiation')),   # UV's mean
+        ((595, 345, 633, DASH), ('radiation', 'highRadiation')),   # UV's high
+        ((595, DASH, 633, DASH), ('radiation', 'highRadiation')),  # today: no UV yet
+        ((DASH, 345, 633, DASH), ()),                              # half of each pair
+        ((595, DASH, DASH, 400), ()),
+    ])
+    def test_a_sensors_mean_and_high_are_taken_together_or_neither(self, means, finer, caplog):
+        block = dict(radiation=59.5, UV=3.45, highRadiation=63.3, highUV=4.0)
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_5(self.E, means, **self.DAVIS)])
+        assert self.four(record) == pytest.approx(
+            {name: block[name] if name in finer else self.DAVIS_READ[name]
+             for name in self.NAMES})
+        # Half a pair is inside the console's rules: nothing is said.
+        assert lines(caplog) == []
+
+    @pytest.mark.parametrize('means', [
+        (-1, 345, 633, 400), (595, -1, 633, 400), (595, 345, -1, 400), (595, 345, 633, -1),
+        (-32768, 345, 633, 400), (595, 345, 633, -32768),
+        # The check comes first: a field outside the rules beside half a pair.
+        (595, -1, 633, DASH), (-1, DASH, DASH, DASH), (595, DASH, 633, -1),
+        # A high below its mean, for either sensor.
+        (634, 345, 633, 400), (595, 401, 633, 400), (634, DASH, 633, DASH)])
+    def test_a_block_the_consoles_rules_do_not_allow_is_not_used(self, means, caplog):
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_5(self.E, means, **self.DAVIS)])
+        assert self.four(record) == pytest.approx(self.DAVIS_READ)
+        assert lines(caplog) == [
+            "ADVDMP: the record stamped %d has a means block the console's rules do not "
+            "allow (%d, %d, %d and %d).  It is not used." % ((self.E,) + means)]
+        assert caplog.records[-1].levelno == logging.ERROR
+
+    @pytest.mark.parametrize('good_means, good_stations, good_times', [
+        (False, True, True), (True, False, True), (True, True, False), (False, False, False)])
+    def test_each_block_is_checked_on_its_own(self, good_means, good_stations, good_times,
+                                              caplog):
+        means = (595, 345, 633, 400) if good_means else (595, 345, 633, -1)
+        stations = {2: (1, 30, 33, 0)} if good_stations else {2: (1, 34, 33, 0)}
+        times = (85, 300, 85) if good_times else (85, 301, 85)
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_5(self.E, means, stations, *times,
+                                                wind_samples=33, **self.DAVIS)],
+                                      archive_interval_=600)
+        assert record['radiation'] == (59.5 if good_means else 60.0)
+        assert record['UV'] == pytest.approx(3.45 if good_means else 3.4)
+        assert ('rxCheckPercentId2' in record) == good_stations
+        assert record['interval'] == (5 if good_times else 10)
+        said = lines(caplog)
+        assert len(said) == (not good_means) + (not good_stations) + (not good_times)
+        assert any('means block' in line for line in said) == (not good_means)
+        assert any('reception block' in line for line in said) == (not good_stations)
+        assert any('listening times' in line for line in said) == (not good_times)
+
+    def test_what_the_earlier_protocols_give_still_applies(self):
+        (record,) = self.download([record_5(self.E, (595, DASH, 633, DASH), {2: (1, 113, 114, 0)},
+                                            3300, 3300, 3300, block=dict(outHumidity=456),
+                                            outTemp=710, **self.DAVIS)])
+        assert record['interval'] == 55 and record['outHumidity'] == pytest.approx(45.6)
+        assert record['outTemp'] == pytest.approx(71.0)
+        assert record['rxCheckPercent'] == pytest.approx(11300 / 114.0)
+        assert record['radiation'] == 59.5 and record['UV'] == pytest.approx(3.4)
+
+    def test_a_record_that_cannot_be_decoded_says_nothing_of_its_means_block(self, caplog):
+        E = self.E
+        with caplog.at_level(logging.INFO):
+            got = self.download([record_5(E, (-1, -1, -1, -1), download_record_type=7),
+                                 record_5(E + 300, (595, DASH, 633, DASH))])
+        assert [(r['dateTime'], r.get('radiation')) for r in got] == [(E + 300, 59.5)]
+        assert lines(caplog) == ['ADVDMP: the record stamped %d could not be decoded: Unknown '
+                                 'archive type = 0x7.  It is left out.' % E]
+
+    def test_each_record_of_a_download_is_read_by_its_own_block(self, caplog):
+        E = self.E
+        station = station_on(
+            advdmp_reply([record_5(E, (595, DASH, 633, DASH), **self.DAVIS),
+                          record_5(E + 300, **self.DAVIS),
+                          record_5(E + 600, (595, DASH, -2, DASH), **self.DAVIS)], True)
+            + advdmp_reads([record_5(E + 900, (18, 345, 18, 400), **self.DAVIS)]),
+            console_protocol=5, iss_id=2)
+        station.port.reads[:0] = [WAKE, ACK]
+        with caplog.at_level(logging.INFO):
+            got = list(station.protocol.archive_records(E - 300))
+        assert [r['dateTime'] for r in got] == [E, E + 300, E + 600, E + 900]
+        assert [r['radiation'] for r in got] == [59.5, 60.0, 60.0, 1.8]
+        assert [r['highRadiation'] for r in got] == [63.3, 63.0, 63.0, 1.8]
+        assert [r['UV'] for r in got] == pytest.approx([3.4, 3.4, 3.4, 3.45])
+        assert len(lines(caplog)) == 1 and str(E + 600) in lines(caplog)[0]
+        assert [w for w in station.port.writes if w != b'\n'] == [
+            b'ADVDMP %d 512 60\n' % (E - 300), b'ADVDMP %d 512 60\n' % (E + 600)]
+
+    def test_a_dumped_record_carries_the_blocks_values(self):
+        station = station_on(advdmp_reads([record_5(self.E, (595, 345, 633, 400), **self.DAVIS)]),
+                             console_protocol=5, iss_id=2)
+        (record,) = station.protocol.archive_dump()
+        assert station.port.writes[-1] == b'ADVDMP 0 512 60\n'
+        assert self.four(record) == pytest.approx(
+            dict(radiation=59.5, UV=3.45, highRadiation=63.3, highUV=4.0))
+
+    def test_a_console_upgraded_from_4_to_5_is_asked_60_on_its_new_connection(
+            self, monkeypatch, sleeps):
+        _Monotonic(monkeypatch)
+        wrapper, made = wrapper_on(
+            monkeypatch,
+            [b'\n\r', ID2 % 4, b'\n\r', ACK]
+            + advdmp_reply([record_4(ADV_E, **self.DAVIS)], True) + [b''],
+            [b'\n\r', ID2 % 5, b'\n\r', ACK]
+            + advdmp_reply([record_5(ADV_E + 300, (595, DASH, 633, DASH), **self.DAVIS)], False))
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3, archive_interval_=300, iss_id=2)
+        first, record = station.protocol.archive_records(ADV_E - 300)
+        assert (first['dateTime'], first['radiation']) == (ADV_E, 60.0)
+        assert (record['dateTime'], record['radiation']) == (ADV_E + 300, 59.5)
+        assert [[w for w in m.sent if w.startswith(b'ADVDMP')] for m in made] == [
+            [b'ADVDMP %d 512 28\n' % (ADV_E - 300)], [b'ADVDMP %d 512 60\n' % ADV_E]]
+
+    def test_the_largest_reply_is_read_whole(self, monkeypatch):
+        # 512 records, 76,802 bytes after the header, as the socket gives
+        # them: no more than 4,096 at a time.
+        records = [record_5(ADV_E + 300 * n, (n, DASH, n + 1, DASH)) for n in range(512)]
+        header, body = advdmp_reply(records, False)
+        assert len(body) == 76802
+        wrapper, made = wrapper_on(
+            monkeypatch, [b'\n\r', ID2 % 5, b'\n\r', ACK, header]
+            + [body[at:at + 4096] for at in range(0, len(body), 4096)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3, archive_interval_=300, iss_id=2)
+        got = list(station.protocol.archive_records(ADV_E - 300))
+        assert [r['dateTime'] for r in got] == [ADV_E + 300 * n for n in range(512)]
+        assert [r['radiation'] for r in got] == pytest.approx([n / 10.0 for n in range(512)])
+        assert made[0].recvs == []
+
+
+class TestProtocol5Frames:
+    """A console that says 5 sends, in every LOOP frame, the packet's
+    radiation and UV finer, after protocol 2's block."""
+
+    E = ADV_E
+    DAVIS = dict(radiation=60, UV=34)       # raw, in LOOP1 and in LOOP2: 60 W/m2 and 3.4
+    DASHES = dict(radiation=0x7fff, UV=0xff)
+    LINE = ("LOOP: the frame stamped %d has a radiation and a UV the console's rules do not "
+            "allow (%d and %d).  They are not used.  This is said once for a connection.")
+
+    def frame(self, epoch, radiation=DASH, uv=DASH, davis=None, **loop2):
+        davis = self.DAVIS if davis is None else davis
+        return combined_5(epoch, radiation, uv, loop1=dict(davis), loop2=dict(davis, **loop2))
+
+    def batch(self, frames):
+        station = station_on([WAKE, ACK] + frames, console_protocol=5)
+        return station, list(station.protocol.loop_batch(len(frames)))
+
+    def test_the_specifications_bytes(self):
+        # A packet whose radiation count is 34: 59.8 W/m2; no UV yet.
+        built = make_frame_5(make_loop1(), make_loop2(), SPEC_LOOP_BLOCK, 598, DASH, ADV_E)
+        assert len(built) == 260 and built[250:254] == bytes.fromhex('5602FF7F')
+        assert built[254:258] == bytes.fromhex('C09EF96A') and crc16(built) == 0
+        assert built[:250] == make_combined_frame(make_loop1(), make_loop2(), SPEC_LOOP_BLOCK,
+                                                  ADV_E)[:250]
+
+    @pytest.mark.parametrize('fields, davis, read', [
+        ((598, DASH), DAVIS, (59.8, 3.4)),          # today: the Davis UV is kept
+        ((598, 345), DAVIS, (59.8, 3.45)),
+        ((18, 0), dict(radiation=0, UV=0), (1.8, 0.0)),   # a dark packet, count 1
+        ((DASH, 345), DAVIS, (60.0, 3.45)),         # each on its own
+        ((DASH, DASH), DAVIS, (60.0, 3.4)),
+        ((DASH, DASH), DASHES, (None, None)),       # no reading: no key
+        ((598, 345), DASHES, (59.8, 3.45)),         # beside a Davis dash
+        ((0, 32766), DAVIS, (0.0, 327.66)),         # the edges of what the console sends
+        ((32766, 0), DAVIS, (3276.6, 0.0)),
+    ])
+    def test_the_frames_values_are_the_packets(self, fields, davis, read, caplog):
+        with caplog.at_level(logging.INFO):
+            station, (packet,) = self.batch([self.frame(self.E + 2, *fields, davis=davis)])
+        assert (packet.get('radiation'), packet.get('UV')) == pytest.approx(read)
+        assert ('radiation' in packet, 'UV' in packet) == (read[0] is not None,
+                                                           read[1] is not None)
+        assert lines(caplog) == [] and not station.port.loop_fields_logged
+
+    def test_the_rest_of_the_frame_is_read_as_protocol_2s(self):
+        E = self.E
+        station, got = self.batch([
+            combined_5(E + 2, 598, loop1=dict(dayRain=10, windSpeed=5, monthRain=123),
+                       loop2=dict(dayRain=10, windSpeed=7, outTemp=702),
+                       block=dict(outHumidity=456)),
+            combined_5(E + 4, 598, loop1=dict(dayRain=12), loop2=dict(dayRain=12))])
+        p = got[0]
+        assert p['dateTime'] == E + 2 and p['windSpeed'] == 7.0
+        assert p['outTemp'] == pytest.approx(70.2) and p['monthRain'] == pytest.approx(1.23)
+        assert p['outHumidity'] == pytest.approx(45.6) and p['radiation'] == 59.8
+        assert got[1]['rain'] == pytest.approx(0.02)
+        assert station.protocol._last_stamp == E + 4
+
+    @pytest.mark.parametrize('fields', [(-1, 345), (598, -1), (-32768, DASH), (DASH, -32768)])
+    def test_fields_the_consoles_rules_do_not_allow_are_not_used(self, fields, caplog):
+        with caplog.at_level(logging.INFO):
+            station, (packet,) = self.batch([self.frame(self.E + 2, *fields, outTemp=702)])
+        # Neither is used, the good one included, and the packet is yielded.
+        assert (packet['radiation'], packet['UV']) == pytest.approx((60.0, 3.4))
+        assert packet['outTemp'] == pytest.approx(70.2)
+        assert lines(caplog) == [self.LINE % ((self.E + 2,) + fields)]
+        assert caplog.records[-1].levelno == logging.ERROR
+
+    def test_the_line_is_written_once_for_a_connection(self, caplog):
+        E = self.E
+        with caplog.at_level(logging.INFO):
+            station, got = self.batch([self.frame(E + 2, -1, 345), self.frame(E + 4, -2, 345),
+                                       self.frame(E + 6, 598, 345), self.frame(E + 8, -3, 345)])
+        assert [(p['dateTime'], p['radiation']) for p in got] == [
+            (E + 2, 60.0), (E + 4, 60.0), (E + 6, 59.8), (E + 8, 60.0)]
+        # A good frame between does not bring the line back.
+        assert lines(caplog) == [self.LINE % (E + 2, -1, 345)]
+
+    def test_a_new_connection_says_it_again(self, monkeypatch, caplog, sleeps):
+        _Monotonic(monkeypatch)
+        E = self.E
+        wrapper, made = wrapper_on(
+            monkeypatch,
+            [b'\n\r', ID2 % 5, b'\n\r', ACK, self.frame(E + 2, -1, 345),
+             self.frame(E + 4, -1, 345), b''],
+            [b'\n\r', ID2 % 5, b'\n\r', ACK, self.frame(E + 6, -1, 345),
+             self.frame(E + 8, -1, 345)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3)
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            loop = station.protocol.loop_batch(3)
+            got = [next(loop), next(loop)]
+            with pytest.raises(weewx.WeeWxIOError):
+                next(loop)
+            assert not wrapper.loop_fields_logged       # gone with the connection
+            got += list(station.protocol.loop_batch(2))
+        assert [p['dateTime'] for p in got] == [E + 2, E + 4, E + 6, E + 8]
+        assert [line for line in lines(caplog) if line.startswith('LOOP: the frame')] == [
+            self.LINE % (E + 2, -1, 345), self.LINE % (E + 6, -1, 345)]
+        assert made[1].sent[-1] == b'ADVLOOP 36 2 %d\n' % (E + 4)
+
+    def test_a_frame_that_cannot_be_decoded_says_nothing_of_its_fields(self, caplog):
+        # Its halves are LOOP2 and LOOP2, and its fields are outside the
+        # rules: left out as protocol 2's is, and the line is still to come.
+        E = self.E
+        odd = make_frame_5(make_loop2(), make_loop2(), make_block(vantagenext.loop_block),
+                           -1, -1, E + 4)
+        with caplog.at_level(logging.INFO):
+            station, got = self.batch([self.frame(E + 2, 598), odd, self.frame(E + 6, -1, 345)])
+        assert [p['dateTime'] for p in got] == [E + 2, E + 6]
+        said = lines(caplog)
+        assert len(said) == 2 and said[1] == self.LINE % (E + 6, -1, 345)
+        assert said[0].endswith('could not be decoded: LOOP frame with packet types 1 and 1, '
+                                'not 0 and 1')
+
+    def test_a_256_byte_frame_has_no_such_fields(self, caplog):
+        # Protocol 2's frame has its stamp where the two fields would be: a
+        # stamp whose halves read as 60.0 W/m2 and an index of 273.86 is not
+        # taken for them.
+        epoch = (self.E & ~0xFFFF) + 0x10000 + 600
+        assert struct.pack('<I', epoch) == struct.pack('<hh', 600, 27386)
+        station = station_on([WAKE, ACK, combined(epoch, loop1=dict(radiation=61, UV=34),
+                                                  loop2=dict(radiation=61, UV=34))],
+                             console_protocol=4)
+        with caplog.at_level(logging.INFO):
+            (packet,) = station.protocol.loop_batch(1)
+        assert (packet['dateTime'], packet['radiation']) == (epoch, 61.0)
+        assert packet['UV'] == pytest.approx(3.4) and lines(caplog) == []
+
+    def test_a_frame_that_fails_its_crc_ends_the_batch_at_the_stamp_before(self):
+        E = self.E
+        bad = bytearray(self.frame(E + 4, 598))
+        bad[251] ^= 0xFF
+        station = station_on([WAKE, ACK, self.frame(E + 2, 598), bytes(bad)], console_protocol=5)
+        loop = station.protocol.loop_batch(2)
+        assert next(loop)['dateTime'] == E + 2
+        with pytest.raises(weewx.CRCError):
+            next(loop)
+        assert station.protocol._last_stamp == E + 2
+
+    def test_a_console_that_refuses_36_is_not_asked_for_an_older_form(self):
+        station = station_on([WAKE, NAK, WAKE, NAK], console_protocol=5)
+        for unused in range(2):
+            with pytest.raises(weewx.WeeWxIOError):
+                list(station.protocol.loop_batch(2))
+        assert [w for w in station.port.writes if w != b'\n'] == [b'ADVLOOP 36 2\n'] * 2
+
+    def test_the_wakeup_reads_past_waiting_frames_260_bytes_at_a_time(self, sleeps):
+        first, second = self.frame(ADV_E + 2, 598), self.frame(ADV_E + 4, 598)
+        wrapper = AdvantageWrapper('console1', 22222, 5.0, 1.2, 0.5)
+        wrapper.socket = _ScriptSocket([first[:2], first[2:], second[:2], second[2:], b'\n\r'])
+        wrapper.console_protocol = 5
+        wrapper.wakeup_console(1)
+        assert wrapper.socket.recvs == [] and wrapper._partial == b'' and not wrapper._awaiting
+
+    def test_a_console_upgraded_from_4_to_5_under_a_running_driver(self, monkeypatch, sleeps):
+        _Monotonic(monkeypatch)
+        E = self.E
+        old = combined(E + 2, loop1=dict(self.DAVIS), loop2=dict(self.DAVIS))
+        wrapper, made = wrapper_on(monkeypatch,
+                                   [b'\n\r', ID2 % 4, b'\n\r', ACK, old, b''],
+                                   [b'\n\r', ID2 % 5, b'\n\r', ACK, self.frame(E + 4, 598)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3)
+        loop = station.protocol.loop_batch(2)
+        got = [next(loop)]
+        with pytest.raises(weewx.WeeWxIOError):
+            next(loop)
+        got += list(station.protocol.loop_batch(1))
+        assert [(p['dateTime'], p['radiation']) for p in got] == [(E + 2, 60.0), (E + 4, 59.8)]
+        assert [m.sent[-1] for m in made] == [b'ADVLOOP 4 2\n', b'ADVLOOP 36 1 %d\n' % (E + 2)]
+
+
+# What a running advantage console sends, from the ACK to the CRC (2026-11-29,
+# its radiation sensor in daylight and at night, no UV sensor): three records
+# asked for with 60 after 10:25 PST, three after 02:55 (it said there were
+# more), and four consecutive LOOP frames asked for with 36.  The console's
+# own values: each record's epoch, its Davis radiation and high, and its
+# means block's radiation mean and high; each frame's epoch, with LOOP1's
+# radiation 183 and the frame's 1828.
+CAPTURED_5_DAY = bytes.fromhex(
+    '060300007d35060499029a02990200000000c5747a0072009a024047030705071000920011c1ffffffffffff'
+    'ffff0042429e9cffffffffffca028002aa029002ff7f9302980220006e009c00ae8f04002c012c012c0100ff'
+    '7fff7fff7f01720072000000047000700000000469006d00040000ff7fff7fff7f00ff7fff7fff7f00ff7fff'
+    '7fff7f00ff7fff7fff7fc004ff7fb305ff7f286f0c6b7d350b0498029a02980200000000c274a40073009a02'
+    '4047050c06061200a70013c1ffffffffffffffff0042429e9cffffffffffc9028002aa029102ff7f94029702'
+    '2e0081008400968f04002c012c012c0100ff7fff7fff7f01730073000000047000700000000468006d000500'
+    '00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f6306ff7f8606ff7f54700c6b7d351004'
+    '98029802970200000000c274a5006f009b024048040805061300ac0013c1ffffffffffffffff0042429e9cff'
+    'ffffffffcc028102ab029102ff7f9502970225006c008600928f040024012c01220100ff7fff7fff7f016f00'
+    '6f000000046c006c0000000467006a00030000ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7f'
+    'ff7f6d06ff7fbb06ff7f80710c6b13cb')
+CAPTURED_5_NIGHT = bytes.fromhex(
+    '060300017d352c01f201f201f10100000000c774000073009b023d5c010308080000000000c1ffffffffffff'
+    'ffff003f3f9e9bffffffffff94036302aa028c02ff7f770278020a00b200b500c98f04002c012c012c0100ff'
+    '7fff7fff7f01730073000000046c006f000300046d006d00000000ff7fff7fff7f00ff7fff7fff7f00ff7fff'
+    '7fff7f00ff7fff7fff7f0000ff7f0000ff7fb0050c6b7d353101f101f201f10100000000ca74000072009a02'
+    '3d5c01020a0a0000000000c1ffffffffffffffff003f3f9e9bffffffffff94036302aa028c02ff7f77027702'
+    '0800df00e100df8f04002c012c012c0100ff7fff7fff7f01720072000000046e0070000200046d006d000000'
+    '00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f0000ff7f0000ff7fdc060c6b7d353601'
+    'f101f101f10100000000c974000072009a023d5c01020f0f0000000000c1ffffffffffffffff003f3f9e9bff'
+    'ffffffff95036402a9028b02ff7f770277020a004b015201d98f04002c012c012c0100ff7fff7fff7f017200'
+    '7200000004700070000000046d006d00000000ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7f'
+    'ff7f0000ff7f0000ff7f08080c6bf49d')
+CAPTURED_5_LOOP = bytes.fromhex(
+    '064c4f4f00006407c4749a0240980202048c009e9cffffffffffffffffffffffffff484242ffffffffff0000'
+    '13b7000000ffff0000ac01ce01080097003a10ffffffffffffff000000000000000000000000000000000000'
+    '000000c1be0273060a0de2134c4f4f0001ff7fc4749a0240980202ff8c00280025000a008700ff7fff7f3900'
+    'ff48ff420042004400000013b7000000ffff000000000000080000000200000000da74b874c674ff00ffffff'
+    'ffffffffffffffff7fff7fff7fff7fff7fff7f0a0dd6dfcc028102aa029102ff7fff7fff7fff7fff7f970296'
+    '02ff7fff7fff7fff7fff7f390295029802a902a48f04002e8f0400bf8f04002407ff7fea710c6b5c8f4c4f4f'
+    '00006407c4749a024098020404bf009e9cffffffffffffffffffffffffff484242ffffffffff000013b70000'
+    '00ffff0000ac01ce01080097003a10ffffffffffffff000000000000000000000000000000000000000000c1'
+    'be0273060a0de1cb4c4f4f0001ff7fc4749a0240980204ffbf00280025000a008700ff7fff7f3900ff48ff42'
+    '0042004400000013b7000000ffff000000000000080000000200000000da74b874c674ff00ffffffffffffff'
+    'ffffffff7fff7fff7fff7fff7fff7f0a0dd507cc028102aa029102ff7fff7fff7fff7fff7f97029602ff7fff'
+    '7fff7fff7fff7f390295029802a902a48f04002e8f0400bf8f04002407ff7fec710c6b7b164c4f4f00006407'
+    'c4749a0240980203048b009e9cffffffffffffffffffffffffff484242ffffffffff000013b7000000ffff00'
+    '00ac01ce01080097003a10ffffffffffffff000000000000000000000000000000000000000000c1be027306'
+    '0a0de8cb4c4f4f0001ff7fc4749a0240980203ff8b00280025000a008700ff7fff7f3900ff48ff4200420044'
+    '00000013b7000000ffff000000000000080000000200000000da74b874c674ff00ffffffffffffffffffffff'
+    '7fff7fff7fff7fff7fff7f0a0ddc07cc028102aa029102ff7fff7fff7fff7fff7f97029602ff7fff7fff7fff'
+    '7fff7f390295029802a902a48f04002e8f0400bf8f04002407ff7fee710c6b967e4c4f4f00006407c4749a02'
+    '40980203048b009e9cffffffffffffffffffffffffff484242ffffffffff000013b7000000ffff0000ac01ce'
+    '01080097003a10ffffffffffffff000000000000000000000000000000000000000000c1be0273060a0de8cb'
+    '4c4f4f0001ff7fc4749a0240980203ff8b00280025000a008700ff7fff7f3900ff48ff420042004400000013'
+    'b7000000ffff000000000000080000000200000000da74b874c674ff00ffffffffffffffffffffff7fff7fff'
+    '7fff7fff7fff7f0a0ddc07cc028102aa029102ff7fff7fff7fff7fff7f97029602ff7fff7fff7fff7fff7f39'
+    '0295029802a902a48f04002e8f0400bf8f04002407ff7ff0710c6b2f83')
+CAPTURED_5 = [(CAPTURED_5_DAY, 1795976700, [(1795977000, 122, 146, 1216, 1459),
+                                             (1795977300, 164, 167, 1635, 1670),
+                                             (1795977600, 165, 172, 1645, 1723)]),
+              (CAPTURED_5_NIGHT, 1795949700, [(1795950000, 0, 0, 0, 0),
+                                               (1795950300, 0, 0, 0, 0),
+                                               (1795950600, 0, 0, 0, 0)])]
+
+
+class TestProtocol5Captured:
+    """Replies captured from a running console are read as its own values."""
+
+    @pytest.mark.parametrize('reply, after, held', CAPTURED_5)
+    def test_records_captured_from_a_console(self, reply, after, held, caplog):
+        assert len(reply) == 6 + 3 * 150 and crc16(reply[1:]) == 0
+        with caplog.at_level(logging.INFO):
+            five = TestProtocol4Records.captured(reply, 5, after)
+        # The same records as protocol 4 sends them: without the means block.
+        records = [reply[4 + 150 * n:4 + 150 * (n + 1)] for n in range(3)]
+        as_4 = bytes([reply[0]]) + with_crc(reply[1:4] + b''.join(
+            record[:138] + record[146:] for record in records))
+        four = TestProtocol4Records.captured(as_4, 4, after)
+        assert lines(caplog) == []
+        assert [(r['dateTime'], r['radiation'], r['highRadiation']) for r in four] == [
+            (epoch, float(davis), float(high)) for epoch, davis, high, _, _ in held]
+        assert [(r['dateTime'], r['radiation'], r['highRadiation']) for r in five] == [
+            (epoch, mean / 10.0, finer_high / 10.0) for epoch, _, _, mean, finer_high in held]
+        # The console has no UV sensor: its UV fields are dashes, and the
+        # rest of each record is what protocol 4 gives.
+        for finer, davis in zip(five, four):
+            assert {k: v for k, v in finer.items() if k not in ('radiation', 'highRadiation')} \
+                == {k: v for k, v in davis.items() if k not in ('radiation', 'highRadiation')}
+
+    def test_frames_captured_from_a_console(self, caplog):
+        reply = CAPTURED_5_LOOP
+        assert len(reply) == 1 + 4 * 260
+        frames = [reply[1 + 260 * n:1 + 260 * (n + 1)] for n in range(4)]
+        with caplog.at_level(logging.INFO):
+            station = station_on([WAKE, reply[:1]] + frames, console_protocol=5)
+            five = list(station.protocol.loop_batch(4))
+            # The same frames as protocol 2 sends them: without the two fields.
+            station = station_on([WAKE, reply[:1]] + [with_crc(f[:250] + f[254:258])
+                                                      for f in frames], console_protocol=2)
+            two = list(station.protocol.loop_batch(4))
+        assert lines(caplog) == []
+        assert [p['dateTime'] for p in five] == [1795977706, 1795977708, 1795977710, 1795977712]
+        assert [p['radiation'] for p in two] == [183.0] * 4
+        assert [p['radiation'] for p in five] == [182.8] * 4
+        for finer, davis in zip(five, two):
+            assert {k: v for k, v in finer.items() if k != 'radiation'} \
+                == {k: v for k, v in davis.items() if k != 'radiation'}

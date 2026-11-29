@@ -27,8 +27,9 @@ import pytest
 from common import (ACK, ADV_E, BASE_DT, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrapper,
                     SteeredConsole, advdmp_reads, advtime_reads, archive_page,
                     archive_record_at, dmpaft_reads, make_block, make_combined_frame,
-                    make_frame, make_loop1, make_loop2, make_record_2, make_record_3, make_record_4, make_stamped_record,
-                    setup_reads, waiting_frames)
+                    make_frame, make_frame_5, make_loop1, make_loop2, make_record_2,
+                    make_record_3, make_record_4, make_record_5, make_stamped_record,
+                    means_block, setup_reads, waiting_frames)
 
 import vantagenext
 from vantagenext import ShortReadIOError, VantageNext, VantageNextService
@@ -591,6 +592,49 @@ class TestAdvantage:
                                   'rxCheckPercentId3 FROM archive ORDER BY dateTime') == [
             (E - 900, 5, 50.0, 75.0), (E - 600, 5, 100.0, None), (E - 300, 5, None, 25.0)]
         assert seen == [(E - 900, 100.0), (E - 600, None), (E - 300, None)]
+
+    def test_protocol_5_through_the_engine(self, monkeypatch, tmp_path):
+        # A console that says 5: the catch-up lands 150-byte records with
+        # the finer radiation mean stored in place of the Davis 60, and the
+        # Davis UV where the block's UV is a dash (as it is until the console
+        # serves UV finer).  The second record has no finer values: the Davis
+        # ones.  The finer high reaches the services; WeeWX's schema has no
+        # column for it.  LOOP is asked for with 36, and its packets carry
+        # the finer radiation.
+        E = self.E
+        now = E - 10.0
+
+        def rec(t, means):
+            return make_record_5(
+                archive_record_at(datetime.datetime.fromtimestamp(t), outTemp=700,
+                                  wind_samples=114, radiation=60, highRadiation=63, UV=34,
+                                  highUV=40),
+                make_block(vantagenext.record_block, outHumidity=456), 300, 300, 300,
+                {2: (1, 114, 114, 0)}, means_block(*means), t)
+        recs = [rec(E - 600, (595, 0x7fff, 633, 0x7fff)), rec(E - 300, ())]
+        davis = dict(outTemp=700, radiation=60, UV=34)
+        frame = make_frame_5(make_loop1(**davis), make_loop2(**davis),
+                             make_block(vantagenext.loop_block, outHumidity=456),
+                             598, 0x7fff, E - 8)
+        engine, port, clock, db_file = self.make_engine(
+            monkeypatch, tmp_path, now,
+            advdmp_reads(recs) + [WAKE] + advtime_reads(now) + [WAKE, ACK, frame, EndTest()],
+            console_protocol=5)
+        records, packets = [], []
+        engine.bind(weewx.NEW_ARCHIVE_RECORD, lambda event: records.append(
+            (event.record['dateTime'], event.record.get('highRadiation'),
+             event.record.get('highUV'))))
+        engine.bind(weewx.NEW_LOOP_PACKET, lambda event: packets.append(
+            (event.packet['dateTime'], event.packet.get('radiation'), event.packet.get('UV'))))
+        with pytest.raises(EndTest):
+            engine.run()
+        monkeypatch.undo()
+        assert self.requests(port) == [b'ADVDMP 0 512 60\n', b'ADVTIME\n', b'ADVLOOP 36 200\n']
+        assert self.rows(db_file, 'SELECT dateTime, radiation, UV FROM archive '
+                                  'ORDER BY dateTime') == [
+            (E - 600, 59.5, pytest.approx(3.4)), (E - 300, 60.0, pytest.approx(3.4))]
+        assert records == [(E - 600, 63.3, pytest.approx(4.0)), (E - 300, 63.0, pytest.approx(4.0))]
+        assert packets == [(E - 8, 59.8, pytest.approx(3.4))]
 
     def test_one_interval_end_to_end(self, monkeypatch, tmp_path):
         # The frame stamped E is in the period ending E; the frame stamped

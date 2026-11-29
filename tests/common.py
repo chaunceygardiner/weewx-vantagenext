@@ -211,6 +211,15 @@ def make_combined_frame(loop1, loop2, block, epoch):
     return with_crc(loop1 + loop2 + block + struct.pack('<I', epoch))
 
 
+def make_frame_5(loop1, loop2, block, radiation, uv, epoch):
+    """A protocol 5 LOOP frame: protocol 2's first 250 bytes, the packet's
+    radiation (tenths of a W/m2) and UV (hundredths of an index), each 2
+    bytes, signed, low byte first, the epoch, and the CRC of all of it."""
+    assert len(loop1) == 99 and len(loop2) == 99 and len(block) == 52
+    return with_crc(loop1 + loop2 + block + struct.pack('<hh', radiation, uv)
+                    + struct.pack('<I', epoch))
+
+
 def make_record_2(record, block, epoch):
     """A protocol 2 archive record: the rev B record, the 24-byte block, the
     epoch."""
@@ -243,6 +252,22 @@ def make_record_4(record, block, listened, interval_secs, iss_secs, stations, ep
     reception block's 56 (reception_block), the epoch."""
     return (make_record_3(record, block, listened, interval_secs, iss_secs, epoch)[:82]
             + reception_block(stations) + struct.pack('<I', epoch))
+
+
+def means_block(radiation=0x7fff, uv=0x7fff, high_radiation=0x7fff, high_uv=0x7fff):
+    """A protocol 5 means block: the interval's radiation as a mean (tenths
+    of a W/m2), its UV as a mean (hundredths of an index), then the highest
+    radiation and the highest UV in the same units, each 2 bytes, signed, low
+    byte first; one not given is the dash."""
+    return struct.pack('<hhhh', radiation, uv, high_radiation, high_uv)
+
+
+def make_record_5(record, block, listened, interval_secs, iss_secs, stations, means, epoch):
+    """A protocol 5 archive record: protocol 4's first 138 bytes, the means
+    block's 8 (means_block), the epoch."""
+    assert len(means) == 8
+    return (make_record_4(record, block, listened, interval_secs, iss_secs, stations, epoch)[:138]
+            + means + struct.pack('<I', epoch))
 
 
 def advdmp_reply(records, more):
@@ -322,6 +347,8 @@ class ScriptedAdvantage(ScriptedWrapper):
     wants_protocol_2 = vantagenext.AdvantageWrapper.wants_protocol_2
     wants_protocol_3 = vantagenext.AdvantageWrapper.wants_protocol_3
     wants_protocol_4 = vantagenext.AdvantageWrapper.wants_protocol_4
+    wants_protocol_5 = vantagenext.AdvantageWrapper.wants_protocol_5
+    loop_fields_logged = False
     frame_size = vantagenext.AdvantageWrapper.frame_size
     _partial = b''
     _awaiting = False

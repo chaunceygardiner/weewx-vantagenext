@@ -37,6 +37,19 @@
   `weectl station reconfigure` offers `advantage` among the connection types
   and asks for the console's host.  `type = ethernet` works with an advantage console as before, as with any
   Davis console.
+- From an advantage console that speaks protocol 5 or later, solar radiation
+  and UV come finer than a Davis console gives them: radiation in tenths of a
+  W/m² and UV in hundredths of an index, in every LOOP packet (`radiation`,
+  `UV`) and in every archive record (`radiation`, `UV`, `highRadiation`,
+  `highUV`).  A record's value is the mean of the interval's readings, each
+  converted once, where a Davis console rounds every reading to a whole W/m²
+  and then rounds their mean again; so weak light that a Davis console shows
+  as 0 reads 1.8 or 3.5 W/m².  Where the console has no finer value for a
+  sensor the Davis value is kept, as for UV until the console serves it
+  finer.  Values the console's rules do not allow are not used and are
+  logged (`ADVDMP: the record stamped ... has a means block ...`, and once
+  for a connection `LOOP: the frame stamped ... has a radiation and a UV
+  ...`).  A console that says 4 or less is read as before.
 - From an advantage console that speaks protocol 4 or later, each archive
   record's `rxCheckPercent` is the console's own count: the ISS's packets heard
   over its packets due, both sent with the record, where otherwise it is an

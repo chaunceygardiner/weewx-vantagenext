@@ -248,6 +248,30 @@ What that changes:
   `rxCheckPercent`.  A service that publishes every value of a record will publish them.
   The record's `interval` and the LOOP packets are as with protocol 3.  The driver asks for
   this from any console that says protocol 4 or later.
+- **Solar radiation and UV, finer, from a console that speaks protocol 5.**  A Davis
+  console gives solar radiation in whole W/m² and UV in tenths of an index, and its archive
+  record holds the mean of readings that were each rounded first.  A protocol 5 console
+  sends radiation in tenths of a W/m² and UV in hundredths of an index: in every LOOP
+  packet (`radiation`, `UV`), and in every archive record as the mean of the interval's
+  readings, each converted once (`radiation`, `UV`), and as the highest of them
+  (`highRadiation`, `highUV`).  The record's mean is then the true mean of what the sensor
+  read, where the Davis figure differs from it by 1 W/m² in about one record in eight.
+
+  Two things follow that you may see.  The day's highest radiation shown while the day is
+  under way comes from the LOOP packets, so it is in tenths too.  And in weak light the
+  figure is no longer 0: a Davis console shows 0 W/m² for the two weakest readings its
+  sensor gives, and this console sends them as 1.8 and 3.5, so anything that takes
+  radiation above 0 to mean daylight sees it a little earlier at dawn and a little later
+  at dusk.
+
+  Where the console has no finer value for a sensor, the Davis value is used, as it comes
+  in the same packet or record.  That is so for UV until the console's program serves UV
+  finer: its UV is the Davis figure, in tenths.  In a record, a sensor's mean and its high
+  are used together or not at all.  `highRadiation` and `highUV` are in a record wherever
+  the console has a reading, as a Davis console's are, and WeeWX's database has no column
+  for either: they reach every service that sees the record.  Everything else in the
+  packets and records is as with protocol 4.  The driver asks for this from any console
+  that says protocol 5 or later.
 
 The startup lines differ accordingly:
 
