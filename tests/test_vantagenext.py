@@ -42,7 +42,7 @@ class FakeLoopPort:
     each either a packet's bytes or an exception to raise."""
 
     wait_before_retry = 0.0
-    timeout = 4.5
+    timeout = vantagenext.MIN_READ_TIMEOUT
 
     def __init__(self, responses):
         self.responses = list(responses)
@@ -866,7 +866,7 @@ class TestPortFactory:
         assert isinstance(port, vantagenext.SerialWrapper)
         assert port.port == '/dev/vantage'
         assert port.baudrate == 19200
-        assert port.timeout == 4.5          # the configured 4 is raised to MIN_READ_TIMEOUT
+        assert port.timeout == 5.0          # the configured 4 is raised to MIN_READ_TIMEOUT
 
     def test_ethernet(self):
         port = VantageNext._port_factory({'type': 'ethernet', 'host': '1.2.3.4',
@@ -899,8 +899,8 @@ class TestPortFactory:
             'host               : 1.2.3.4 (weewx.conf)',
             'tcp_port           : 22222 (default)',
             'tcp_send_delay     : 1.0 s (weewx.conf)',
-            "timeout            : 4.5 s (weewx.conf says 4.0 s; raised to 4.5 s, the least a "
-            "read can wait for the console's first packet after its midnight)",
+            "timeout            : 5.0 s (weewx.conf says 4.0 s; raised to 5.0 s, the least a "
+            "read waits with this driver)",
             'wait_before_retry  : 1.2 s (default)',
             'command_delay      : 0.25 s (weewx.conf)',
         ]
@@ -1335,14 +1335,17 @@ class TestReopenPort:
 
 class TestMidnightGap:
     """No read waits less than MIN_READ_TIMEOUT, so the console's three-second
-    silence after its own midnight (a 4.13-4.19 s gap between packets) is
-    waited out; and the packet that ends it logs the gap, and how long its
-    read waited, once a night."""
+    silence after its own midnight (a gap between packets of 4.13-4.19 s, and
+    on the night the clocks went back up to 4.46 s on the Envoys; 4.4 to 4.5 s
+    on many nights behind a WeatherLinkIP) and its pauses of up to
+    4.5 s in the minutes after are waited out; and the packet that ends the
+    midnight silence logs the gap, and how long its read waited, once a
+    night."""
 
     @pytest.mark.parametrize('kind, extra', [('serial', {'port': '/dev/vantage'}),
                                              ('ethernet', {'host': '1.2.3.4'})])
-    @pytest.mark.parametrize('configured, expected', [(None, 4.5), ('3', 4.5), ('4', 4.5),
-                                                      ('4.5', 4.5), ('10', 10.0)])
+    @pytest.mark.parametrize('configured, expected', [(None, 5.0), ('3', 5.0), ('4', 5.0),
+                                                      ('4.5', 5.0), ('5', 5.0), ('10', 10.0)])
     def test_the_read_timeout_is_never_under_the_minimum(self, kind, extra, configured, expected):
         vp_dict = dict(type=kind, **extra)
         if configured is not None:
@@ -1357,10 +1360,11 @@ class TestMidnightGap:
             VantageNext._port_factory({'type': 'serial', 'port': '/dev/vantage', 'timeout': '6'})
         lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith('timeout ')]
         assert lines == [
-            "timeout            : 4.5 s (weewx.conf says 4.0 s; raised to 4.5 s, the least a "
-            "read can wait for the console's first packet after its midnight)",
-            'timeout            : 4.5 s (default)',
-            'timeout            : 4.5 s (weewx.conf)',
+            "timeout            : 5.0 s (weewx.conf says 4.0 s; raised to 5.0 s, the least a "
+            "read waits with this driver)",
+            'timeout            : 5.0 s (default)',
+            "timeout            : 5.0 s (weewx.conf says 4.5 s; raised to 5.0 s, the least a "
+            "read waits with this driver)",
             'timeout            : 6.0 s (weewx.conf)',
         ]
 
@@ -1379,7 +1383,7 @@ class TestMidnightGap:
         with caplog.at_level(logging.INFO, logger='vantagenext'):
             assert len(list(station.genDavisLoopPackets(3))) == 3
         assert self._lines(caplog) == ["LOOP gap 4.18 s across the console's midnight (the read "
-                                       "waited 4.17 s of its 4.5 s timeout)."]
+                                       "waited 4.17 s of its 5.0 s timeout)."]
 
     def test_a_batch_first_packet_does_not_start_a_gap(self, caplog):
         # It is the console's answer to the command, off its cadence.
@@ -1389,8 +1393,69 @@ class TestMidnightGap:
             assert len(list(station.genDavisLoopPackets(2))) == 2
         assert self._lines(caplog) == []
 
-    def test_the_minimum_clears_the_longest_gap_measured_by_a_cadence_step(self):
-        assert vantagenext.MIN_READ_TIMEOUT >= 4.19 + 0.25
+    @pytest.mark.parametrize('pause, packets, truncated', [
+        (2.0, 2, None),      # the normal cadence
+        (4.48, 2, None),     # the longest gap across midnight (behind a WeatherLinkIP)
+        (4.52, 2, None),     # the pauses that ended a 4.5 s read with part of a packet
+        (4.75, 2, None),     # one quarter-second step more
+        (5.02, 1, 60),       # past the floor: part of the packet, and the batch ends
+        (6.0, 1, 0),         # the console still silent: nothing
+    ])
+    def test_a_console_that_pauses_is_waited_for_up_to_the_floor(self, monkeypatch, caplog,
+                                                                  pause, packets, truncated):
+        """The serial port the factory makes with no timeout configured, its
+        real open, wake-up, LOOP request and reads, and the real batch,
+        against a console that pauses between two packets.  Only pyserial is
+        faked: by its rule, a read returns what has arrived by its start
+        plus the timeout the port was opened with (the bytes of a packet
+        arrive over 52 ms at 19,200 baud).  pyserial's own timing is not
+        run: that takes a serial device and the real seconds."""
+        import serial
+        opened = []
+
+        class FakeSerial:
+            def __init__(self, port, baudrate, timeout):
+                self.timeout, self.now, self.writes = timeout, 1000.0, []
+                # What the console sends, each with the seconds from the
+                # byte before it to its last byte.
+                self.coming = [(0.0, b'\n\r'), (0.0, b'\x06'),
+                               (0.1, make_loop1(outTemp=700)), (pause, make_loop1(outTemp=705))]
+                opened.append(self)
+
+            def write(self, data):
+                self.writes.append(data)
+                return len(data)
+
+            def inWaiting(self):
+                return 0
+
+            def read(self, chars):
+                wait, data = self.coming.pop(0)
+                assert len(data) == chars
+                if wait <= self.timeout:
+                    self.now += wait
+                    return data
+                self.now += self.timeout
+                arrived = int((self.timeout - (wait - 0.052)) / 0.052 * len(data))
+                return data[:max(arrived, 0)]
+
+        monkeypatch.setattr(serial, 'Serial', FakeSerial)
+        wrapper = VantageNext._port_factory({'type': 'serial', 'port': '/dev/vantage'})
+        wrapper.openPort()
+        assert opened[0].timeout == wrapper.timeout     # the floor reaches pyserial
+        station = bare_station(port=wrapper, _now=lambda: opened[0].now)
+        with caplog.at_level(logging.INFO, logger='vantagenext'):
+            got = list(station.genDavisLoopPackets(2))
+        assert opened[0].writes == [b'\n', b'LOOP 2\n']
+        assert [p['outTemp'] for p in got] == [70.0, 70.5][:packets]
+        said = [r.getMessage() for r in caplog.records if 'get_packet' in r.getMessage()]
+        assert said == ([] if truncated is None
+                        else ['get_packet: Expected 99 chars; got %d. (1)' % truncated])
+
+    def test_the_minimum_clears_the_longest_pause_measured_by_two_cadence_steps(self):
+        # The record of the rule: 4.50 s is the longest pause a read has got
+        # through (a console's pause in the minutes after its midnight).
+        assert vantagenext.MIN_READ_TIMEOUT >= 4.50 + 2 * 0.25
         assert VantageNext.MIDNIGHT_GAP_REPORT > 2.25            # the slowest normal cadence
         before, after = VantageNext.MIDNIGHT_GAP_WINDOW
         assert before >= 10 + 2 and after >= 10 + 4.2             # a console up to 10 s off
@@ -1436,7 +1501,7 @@ class TestMidnightGap:
         with caplog.at_level(logging.INFO, logger='vantagenext'):
             station._get_packet()
         expected = ["LOOP gap %.2f s across the console's midnight (the read waited %.2f s of "
-                    "its 4.5 s timeout)." % (gap, waited)]
+                    "its 5.0 s timeout)." % (gap, waited)]
         assert self._lines(caplog) == (expected if logged else [])
 
     def test_the_gap_is_logged_once_a_midnight(self, caplog):
@@ -1528,7 +1593,7 @@ class TestMidnightGap:
         with caplog.at_level(logging.INFO, logger='vantagenext'):
             station._get_packet()
         assert self._lines(caplog) == ["LOOP gap 4.16 s across the console's midnight (the read "
-                                       "waited 0.01 s of its 4.5 s timeout)."]
+                                       "waited 0.01 s of its 5.0 s timeout)."]
 
     def test_the_line_names_the_timeout_in_force(self, caplog):
         station = self._station((0, 0, 2), [4.17])

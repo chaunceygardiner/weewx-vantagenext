@@ -16,6 +16,7 @@ the tests with a real WeeWX engine are in test_service.py."""
 
 import ast
 import datetime
+import errno
 import functools
 import glob
 import inspect
@@ -231,7 +232,7 @@ class TestTheFactory:
             'host               : console1 (weewx.conf)',
             'tcp_port           : 22223 (weewx.conf)',
             'tcp_send_delay     : not used with type = advantage',
-            'timeout            : 4.5 s (default)',
+            'timeout            : 5.0 s (default)',
             'wait_before_retry  : 1.2 s (default)',
             'command_delay      : 0.5 s (default)']
         assert all(r.levelno == logging.INFO for r in caplog.records)
@@ -245,13 +246,12 @@ class TestTheFactory:
         assert not any('tcp_send_delay' in line for line in lines(caplog))
 
     def test_a_timeout_raised_to_the_floor_says_why_truly(self, caplog):
-        # The floor is the same for every type, but an advantage console has
-        # no silence at its midnight, and the line does not say it has.
+        # The line gives the floor in the one wording every type has.
         with caplog.at_level(logging.INFO):
             wrapper = VantageNext._port_factory({'type': 'advantage', 'host': 'h', 'timeout': '3'})
-        assert wrapper.timeout == 4.5
+        assert wrapper.timeout == 5.0
         said = [line for line in lines(caplog) if line.startswith('timeout ')]
-        assert said == ['timeout            : 4.5 s (weewx.conf says 3.0 s; raised to 4.5 s, '
+        assert said == ['timeout            : 5.0 s (weewx.conf says 3.0 s; raised to 5.0 s, '
                         'the least a read waits with this driver)']
         caplog.clear()
         with caplog.at_level(logging.INFO):
@@ -336,6 +336,17 @@ class TestIdentify:
                           '([Errno 113] No route to host).  If it is a Davis console, it '
                           'wants type = ethernet')
 
+    def test_a_connection_the_system_says_timed_out_is_refused_with_the_error(
+            self, monkeypatch, caplog):
+        # Not the exchange's own timeout, which has no errno: the system's
+        # ETIMEDOUT.  Since Python 3.10 it is the same class and is told
+        # apart by its errno; on 3.9 it is another class, caught as any
+        # socket error is.
+        error = OSError(errno.ETIMEDOUT, 'Connection timed out')
+        reason, unused, unused = self.refused(monkeypatch, caplog, [error])
+        assert reason == (self.WHERE + 'accepted the connection and did not answer '
+                          '(%s).  If it is a Davis console, it wants type = ethernet' % error)
+
     @pytest.mark.parametrize('recvs', [[b''], [ConnectionResetError(104, 'reset')]])
     def test_a_console_that_closes_the_connection_before_any_answer(self, monkeypatch, caplog,
                                                                     recvs):
@@ -366,21 +377,21 @@ class TestIdentify:
 
     def test_the_whole_exchange_is_given_the_read_timeout_however_the_reply_trickles(
             self, monkeypatch, caplog):
-        # A byte a second, for ever: given up on at the read timeout, 4.5 s,
-        # not after 256 receives of up to 4.5 s each.
-        wrapper, made = wrapper_on(monkeypatch, [b'\n\r'] + [(1.0, IDENTITY[n:n + 1])
+        # A byte every second and a half, for ever: given up on at the read
+        # timeout, 5 s, not after 256 receives of up to 5 s each.
+        wrapper, made = wrapper_on(monkeypatch, [b'\n\r'] + [(1.5, IDENTITY[n:n + 1])
                                                              for n in range(len(IDENTITY))])
         clock = _Monotonic(monkeypatch)
         wrapper.openPort = functools.partial(self._open_with, wrapper, made, clock)
         with pytest.raises(weewx.WeeWxIOError) as refusal:
             wrapper.openPort()
         sock = made[0]
-        # Five receives took the 4.5 s; the sixth was never made.
-        assert len(sock.recvs) == len(IDENTITY) - 5
+        # Four receives took the 5 s and more; the fifth was never made.
+        assert len(sock.recvs) == len(IDENTITY) - 4
         assert str(refusal.value) == (self.WHERE + 'began to answer, and the connection failed '
                                       'before it had said what it is (timed out)')
         # Each receive was given what was left, and the socket its timeout back.
-        assert sock.timeouts[-6:] == [4.5, 3.5, 2.5, 1.5, 0.5, 4.5]
+        assert sock.timeouts[-5:] == [5.0, 3.5, 2.0, 0.5, 5.0]
 
     @staticmethod
     def _open_with(wrapper, made, clock):
@@ -989,6 +1000,19 @@ class TestNoConnection:
         with caplog.at_level(logging.INFO), pytest.raises(weewx.WeeWxIOError):
             wrapper.read(2)
         assert lines(caplog) == [self.LOST % '[Errno 104] Connection reset'] and made[0].closed
+
+    def test_a_connection_the_system_says_timed_out_is_dropped(self, monkeypatch, caplog):
+        # Not the read's own timeout, which has no errno and keeps the
+        # connection: the system's ETIMEDOUT.  Since Python 3.10 it is the
+        # same class and is told apart by its errno; on 3.9 it is another
+        # class, caught as any socket error is.
+        error = OSError(errno.ETIMEDOUT, 'Connection timed out')
+        wrapper, made = opened_on(monkeypatch, [b'L', error])
+        caplog.clear()
+        with caplog.at_level(logging.INFO), pytest.raises(weewx.WeeWxIOError):
+            wrapper.read(2)
+        assert lines(caplog) == [self.LOST % error] and made[0].closed
+        assert not wrapper.connected() and wrapper._partial == b''
 
     def test_no_connection_means_nothing_awaited_and_nothing_kept(self, monkeypatch, sleeps):
         # A newline is out and half a frame has come when the console closes

@@ -43,16 +43,28 @@ int2byte = struct.Struct(">B").pack
 # up its 2 s cadence again by itself: 16 undisturbed console midnights on a
 # VP2 console (2026-10-09) put the last packet before midnight at -0.9 s and
 # the first after it at +3.2 to +3.3, a gap of 4.13 to 4.19 s (one of 3.90).
-# The console sets that cadence, not the LOOP command, so the gap is the same
-# every night, and a 4 s read timeout gave up on about half of all nights (45%
-# of 991 console-nights on seven Envoys, 2024-2026) just as the console started
-# sending again -- the "got 0" line a few seconds after midnight, a restarted
-# batch and a few seconds of LOOP lost.  4.5 is one quarter-second step of the
-# console's cadence above the longest gap measured, and a healthy console
-# answers within 2.25 s, so the half second over the old 4 is paid only on a
-# read that has already failed.  A configured timeout is used when it is
-# longer, raised (and said so at startup) when it is shorter.
-MIN_READ_TIMEOUT = 4.5
+# The console sets that cadence, not the LOOP command, and a 4 s read timeout
+# gave up on about half of all nights (45% of 991 console-nights on seven
+# Envoys, 2024-2026) just as the console started sending again -- the "got 0"
+# line a few seconds after midnight, a restarted batch and a few seconds of
+# LOOP lost.  3.1 made it 4.5, one quarter-second step of the console's
+# cadence above that gap.  Two longer silences were measured in November 2026,
+# on seven Envoys and a WeatherLinkIP.  The gap across midnight is not the
+# same every night: 4.23 to 4.46 s on every Envoy on the night the clocks went
+# back (4.05 at most on any other night there), and 4.4 to 4.5 s on many nights
+# behind the WeatherLinkIP.  And on some nights a console pauses its LOOP packets several
+# times in the first minutes after midnight, for 3 to 4.5 s (the cause is not
+# known): a pause of 4.5 s ended a 4.5 s read with part of the next packet,
+# four times in a month.  5.0 is two quarter-second steps above the longest of
+# these that was measured.  One more silence was not: on the night the clocks
+# went back one console's outlasted a 4.5 s read, by how much is not known,
+# and 5.0 is not shown to cover it.  A healthy console answers within 2.25 s,
+# so the wait over that is paid only while the console is silent.  The floor
+# is the same for every connection type, an advantage console included (which
+# has no such silence): the driver's own waits are worked out from it.  A
+# configured timeout is used when it is longer, raised (and said so at
+# startup) when it is shorter.
+MIN_READ_TIMEOUT = 5.0
 
 # The clock that intervals are measured on: a clock set cannot stretch or skip
 # them.  A module name, so that tests can replace it.
@@ -937,6 +949,12 @@ class AdvantageWrapper(EthernetWrapper):
             try:
                 _recv = self.socket.recv(min(4096, chars - len(_buffer)))
             except socket.timeout as ex:
+                if ex.errno is not None:
+                    # Not this read's own timeout (which has no errno) but
+                    # the system's word that the connection has timed out
+                    # (ETIMEDOUT; since Python 3.10 it is the same class).
+                    self._lost(ex)
+                    raise weewx.WeeWxIOError(ex)
                 # A stall is not a close.
                 self._partial = _buffer
                 log.error("ip-read error: %s", ex)
@@ -1107,7 +1125,11 @@ class AdvantageWrapper(EthernetWrapper):
                 if not received:
                     return buffer, 'closed'
                 buffer += received
-        except socket.timeout:
+        except socket.timeout as e:
+            if e.errno is not None:
+                # Not this exchange's own timeout (which has no errno) but
+                # the system's word that the connection has timed out.
+                return buffer, e
             return buffer, 'timeout'
         except ConnectionError:
             return buffer, 'closed'
@@ -1891,8 +1913,8 @@ class VantageNext(weewx.drivers.AbstractDevice):
             an advantage console]
 
             timeout: How long to wait before giving up on a response from the
-            serial port. [Optional. Default is 4.5, and a smaller value is
-            raised to 4.5]
+            serial port. [Optional. Default is 5.0, and a smaller value is
+            raised to 5.0]
 
             wait_before_retry: How long to wait before retrying. [Optional.
             Default is 1.2 seconds]
@@ -5133,17 +5155,11 @@ class VantageNext(weewx.drivers.AbstractDevice):
             raise weewx.UnsupportedFeature(connection_type)
         if timeout == configured:
             VantageNext._log_option(vp_dict, 'timeout', '%s s' % timeout)
-        elif connection_type == "advantage":
-            # The same floor, which the driver's waits are worked out with;
-            # an advantage console has no silence at its midnight.
+        else:
+            # One floor for every type (see MIN_READ_TIMEOUT).
             VantageNext._log_option(vp_dict, 'timeout', '%s s' % timeout,
                                     "weewx.conf says %s s; raised to %s s, the least a read "
                                     "waits with this driver" % (configured, MIN_READ_TIMEOUT))
-        else:
-            VantageNext._log_option(vp_dict, 'timeout', '%s s' % timeout,
-                                    "weewx.conf says %s s; raised to %s s, the least a read can "
-                                    "wait for the console's first packet after its midnight"
-                                    % (configured, MIN_READ_TIMEOUT))
         VantageNext._log_option(vp_dict, 'wait_before_retry', '%s s' % wait_before_retry)
         VantageNext._log_option(vp_dict, 'command_delay', '%s s' % command_delay)
         return wrapper

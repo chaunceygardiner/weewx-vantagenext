@@ -120,7 +120,7 @@ INFO user.vantagenext: Driver version is 3.5
 INFO user.vantagenext: type               : serial (weewx.conf)
 INFO user.vantagenext: port               : /dev/vantage (weewx.conf)
 INFO user.vantagenext: baudrate           : 19200 (default)
-INFO user.vantagenext: timeout            : 4.5 s (default)
+INFO user.vantagenext: timeout            : 5.0 s (default)
 INFO user.vantagenext: wait_before_retry  : 1.2 s (default)
 INFO user.vantagenext: command_delay      : 0.5 s (default)
 INFO user.vantagenext: max_tries          : 4 (default)

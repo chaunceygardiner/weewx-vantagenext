@@ -49,6 +49,10 @@ Nothing else to change.  For every station:
   record, is missing too.  See [Differences from the built-in driver](differences.md).
 - **A reopen of the port** does not begin sooner than five seconds after the last one
   succeeded ([Any other error](recovery.md#any-other-error)).
+- **No read waits less than five seconds for the console**, where the least was 4.5: a
+  console's pauses in the minutes after midnight are waited out
+  ([The console's midnight](recovery.md#the-consoles-midnight)).  A `timeout` under 5 in
+  `weewx.conf` is raised to 5 and the log says so at startup; the line can be deleted.
 
 3.5 also adds a third connection type, `type = advantage`, for an advantage console
 ([An advantage console](installation.md#an-advantage-console)).

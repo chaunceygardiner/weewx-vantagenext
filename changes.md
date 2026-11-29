@@ -99,6 +99,17 @@
   the LOOP request), the driver used to go round that cycle as fast as the
   console answered, logging each turn.  The first reopen after healthy
   running is not delayed.
+- No read waits less than 5 seconds for the console, where the least was 4.5.
+  On some nights a console pauses its LOOP packets for 3 to 4.5 seconds,
+  several times in the first minutes after its midnight, and a pause of 4.5
+  seconds ended a 4.5-second read with part of a packet (`get_packet:
+  Expected 99 chars; got ...`, a restarted batch, nothing lost from the archive): four
+  times in
+  a month on seven Envoys.  The gap across midnight itself also ran to 4.46
+  seconds on the Envoys on the night the clocks went back, and runs to 4.4 to
+  4.5 seconds on many nights behind a WeatherLinkIP.  A `timeout` under 5 in
+  weewx.conf is raised to 5 and said so at startup, in one wording for every
+  connection type: `raised to 5.0 s, the least a read waits with this driver`.
 - The running gust the driver adds to every LOOP packet (windGust, the highest
   wind speed since the archive period began) now starts afresh with the first
   packet of each archive period, on every connection type.  Before, that

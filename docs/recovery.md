@@ -25,19 +25,21 @@ Seven consoles, 34 days in August and September 2026, 282 truncated reads — an
 |---|---|---|
 | In the minutes after a clock set | 62% | Three clock sets in four were followed by them: typically four in a row, the first about five seconds after the set, the last half a minute later — and once, 36 of them over more than three minutes.  Measured before 3.0, which [no longer sets the clock](clock.md) in normal running, so this cause is gone — except after a `max_drift` backstop set, and on a console the driver has [fallen back to setting](clock.md#when-the-driver-falls-back-to-setting-the-clock), after each set. |
 | Two to four seconds after midnight | 35% | One, as the console rolled its day over — the same moment its [daily clock jump](clock.md#how-a-consoles-clock-works) begins.  On some consoles most nights, on others rarely, on one never.  Measured before 3.1, which [waits out that silence](#the-consoles-midnight), so this cause is gone too. |
-| Two to four minutes after midnight | 3% | Eight of them, on four consoles — most on nights the console had also [lost its transmitter at midnight](#what-it-costs-in-reception), and busy reacquiring it.  That loss ([Midnight](clock.md#midnight)) goes on, but since 3.1 these reads seldom come with it: from 11 October to 14 November 2026 consoles lost their transmitter at midnight 18 times, and one of those nights logged one, part of a packet. |
+| Two to four minutes after midnight | 3% | Eight of them, on four consoles — most on nights the console had also [lost its transmitter at midnight](#what-it-costs-in-reception).  They are the console pausing: on some nights, with that loss or without it, a console stops its LOOP packets for three to four and a half seconds, several times in the first minutes after midnight, and a pause longer than the read's wait ends the read with nothing, one about as long as it with part of a packet.  Why the console pauses is not known.  Since 3.5 [the read waits five seconds](#the-consoles-midnight), which is longer than any of these pauses measured. |
 | At any other time | none | |
 
 In 277 of the 282 the console sent nothing at all; in the other five, part of a packet.
 
-So on a sound link a truncated read means the console was busy with its clock, and the
+So on a sound link a truncated read means the console was busy with its clock or its
+midnight, and the
 largest share of these were the driver's own doing: the measurements above were made while it
 still set the clock.  That is why it no longer does — it
 [steers the console's own midnight jump instead](clock.md) — and since 3.1 it
-[waits out the console's midnight silence](#the-consoles-midnight) as well.  Of the three
-causes in the table, at most the smallest is left on a console the driver steers: the
-occasional read when the console has lost its transmitter
-at midnight and is busy reacquiring it.  (A console the driver has
+[waits out the console's midnight silence](#the-consoles-midnight) as well, and since 3.5
+the console's pauses in the minutes after.  On a console the driver steers none of the three
+causes in the table should now log a read: a truncated read in the first minutes after
+midnight means the console was silent for longer than five seconds.
+(A console the driver has
 [fallen back to setting](clock.md#when-the-driver-falls-back-to-setting-the-clock) still has the
 first cause, after each set.)
 That is what makes a truncated read at any *other* time worth a look.
@@ -81,8 +83,9 @@ the wake-up of a new batch: a gap of a few seconds in the LOOP stream, and nothi
 from the archive.  The number at the end is how many LOOP packets the driver has read since
 it started, which makes it easy to see how far apart these are.
 
-The one place a healthy console is quiet for longer than `timeout` is its own midnight, which
-has [a section of its own](#the-consoles-midnight) below.
+A healthy console is quiet for longer than its normal two seconds or so at its own
+midnight and, on some nights, in the minutes after it; both have
+[a section of their own](#the-consoles-midnight) below.
 
 This is how a serial or USB connection behaves.  With `type = ethernet` or `type = advantage`
 a read that times out is reported by the network layer as an ordinary I/O error, and takes
@@ -119,18 +122,29 @@ midnight, a new batch asked for at once, and the console answering it immediatel
 silence was already over.  Which nights it happened on depended on fractions of a second of
 timing, and from the log alone it looked random.
 
-Since 3.1 no read waits less than 4.5 seconds, so the silence ends with the console's own
-next packet.  That is one quarter-second step of the console's cadence above the longest gap
-measured, and a healthy console answers within 2.25 seconds, so the half second over the old
-four is paid only on a read that has already failed, when the console is not answering at
-all.  A `timeout` set longer than 4.5 is used as it is; one set shorter is raised to 4.5, and
-the log says so at startup.  There is nothing to configure.  The packet that ends the
+Since 3.1 no read waits less than 4.5 seconds, and since 3.5 less than five, so the silence
+ends with the console's own next packet.  Two things measured in November 2026, on seven
+Envoys and a console behind a WeatherLinkIP, are why 4.5 became five.  The silence is not
+the same length every night: on the night the clocks went back its gap was 4.23 to 4.46
+seconds on every Envoy, where 4.05 was the most on any other night, and one more console's
+outlasted its 4.5-second read that night, by how much is not known.  The console behind the
+WeatherLinkIP shows a gap of 4.4 to 4.5 seconds on many nights.  And on some
+nights a console pauses its LOOP packets again in the first minutes after midnight, several
+times, for three to four and a half seconds each; four times in that month a pause of four
+and a half seconds ended a 4.5-second read with part of the next packet, a truncated read
+between one and five minutes past midnight, with nothing lost from the archive.  Why the console pauses is
+not known.  Five seconds is two quarter-second steps of the console's cadence above the
+longest of these that was measured; whether it covers the one silence that was not, on the
+night the clocks went back, is not known.  A healthy console answers within 2.25 seconds, so
+the longer wait costs nothing while the console is sending, and half a second more on each read while it is not
+answering at all.  A `timeout` set longer than 5 is used as it is; one set shorter is raised
+to 5, and the log says so at startup.  There is nothing to configure.  The packet that ends the
 console's midnight silence — the first in the seconds around the computer's local midnight to
 come longer after the one before it than any normal packet — logs that gap, and how long the
 read for it waited:
 
 ```
-INFO user.vantagenext: LOOP gap 4.16 s across the console's midnight (the read waited 3.80 s of its 4.5 s timeout).
+INFO user.vantagenext: LOOP gap 4.16 s across the console's midnight (the read waited 3.80 s of its 5.0 s timeout).
 ```
 
 One line a night.  The gap is the console's own, and the number the timeout has to cover:
@@ -141,11 +155,11 @@ it, so it is shorter on a busier computer: 3.3 to 4.2 seconds on the eight conso
 3.1's read through its first three nights, 9 to 11 October 2026, and under 3 seconds on the
 second and third of them on one computer with more to do at midnight, which 3.1, timing the
 read rather than the gap, did not report at all.  A console that
-one night needs longer than 4.5 seconds gets the `got 0` line instead,
+one night needs longer than five seconds gets the `got 0` line instead,
 exactly as before 3.1, and the `LOOP gap` line is missing that night — the two together say by
 how much the console overran.  If that happens on more than the odd night,
 [report it](https://github.com/chaunceygardiner/weewx-vantagenext/issues) with the lines; the
-figure was chosen from a console that never came within a quarter of a second of it.  The line
+figure was chosen from consoles whose longest silence measured was half a second under it.  The line
 is also missing on a night a read fails, or finds its packet, or part of it, already waiting,
 just before the silence ends: the gap is measured only between two packets each read as it
 arrived.
@@ -297,7 +311,7 @@ once a minute, and the driver tries again every five seconds.
 ```
 ERROR user.vantagenext: Could not open the port again: console1 port 22222 accepted the connection and did not answer (timed out).  If it is a Davis console, it wants type = ethernet.  Trying again in 5 seconds.
 INFO user.vantagenext: Advantage console console1: version 0.2, protocol 3.
-INFO user.vantagenext: The port is open again.  It took 14 tries over 126 seconds.
+INFO user.vantagenext: The port is open again.  It took 14 tries over 132 seconds.
 ```
 
 **The driver always knows its place in what the console is sending.**  A read that stops part
@@ -380,9 +394,9 @@ new try asks from the last record received.
 
 | What you see | What it is |
 |---|---|
-| `LOOP gap 4.16 s across the console's midnight (the read waited 3.80 s of its 4.5 s timeout)` | Routine, once a night: the console's [midnight silence](#the-consoles-midnight), waited out.  Expect a gap of about four seconds, a little different on each console; the read's wait is shorter on a busier computer. |
-| `get_packet: Expected 99 chars; got 0` a few seconds after midnight | Routine before 3.1, on about half of all nights: the four-second timeout running out a few tenths before the console's [midnight silence](#the-consoles-midnight) ended.  Since 3.1 no read waits less than 4.5 seconds, so this means the console overran that, and the `LOOP gap` line is missing that night. |
-| The same, two to four minutes after midnight, now and then | Routine and rare: the console reacquiring its transmitter after the [midnight reception loss](#what-it-costs-in-reception). |
+| `LOOP gap 4.16 s across the console's midnight (the read waited 3.80 s of its 5.0 s timeout)` | Routine, once a night: the console's [midnight silence](#the-consoles-midnight), waited out.  Expect a gap of about four seconds, a little different on each console and up to half a second longer on a night the clocks change; the read's wait is shorter on a busier computer. |
+| `get_packet: Expected 99 chars; got 0` a few seconds after midnight | Routine before 3.1, on about half of all nights: the four-second timeout running out a few tenths before the console's [midnight silence](#the-consoles-midnight) ended.  Since 3.5 no read waits less than five seconds (4.5 from 3.1), so this means the console overran that, and the `LOOP gap` line is missing that night. |
+| `get_packet: Expected 99 chars; got ...` one to five minutes after midnight, now and then | Before 3.5, routine and rare: [the console pausing its LOOP packets](#the-consoles-midnight) for as long as the 4.5-second read waited, on a night with a [midnight reception loss](#what-it-costs-in-reception) or without one.  Since 3.5 the read waits five seconds, so this means a pause longer than any measured. |
 | `rxCheckPercent` low in the record for five past midnight, normal either side | The [midnight reception loss](#what-it-costs-in-reception): about one night in fifteen at an `archive_delay` of 3 seconds, [seen at the default too](clock.md#midnight). |
 | A run of them starting a few seconds after a `Clock stepped` line | Routine: clock sets disturb the stream, which is why the driver [no longer makes them](clock.md) except as a backstop, or on a console it cannot steer.  (Not over ethernet, where a timed-out read is an `ip-read error`.) |
 | The same at other times of day, now and then | Worth a look, not yet a fault.  See the next row. |

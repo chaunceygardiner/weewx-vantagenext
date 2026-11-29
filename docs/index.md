@@ -45,8 +45,9 @@ keeps the clock without that cost, and solves the specific problems below.
 - **Read errors cost seconds, not a minute.**  A truncated LOOP packet abandons the batch
   and starts a new one at once, and an error reading LOOP data is retried inside the
   driver rather than handed to WeeWX, where it costs a 60-second driver restart.  And the
-  one place a healthy console is quiet for longer than the read timeout, the three seconds
-  after its own midnight, is waited out (3.1) rather than read as an error.  A port that goes
+  times a healthy console is quiet for longer than a read used to wait, the three seconds
+  after its own midnight (3.1) and its pauses in the minutes after (3.5), are waited out
+  rather than read as errors.  A port that goes
   dead — a USB adapter that drops off the bus, a WeatherLinkIP whose network goes down — is
   closed and opened again by the driver (3.2), tried every five seconds until it is back
   (3.4), with no WeeWX restart.  See [Read errors and recovery](recovery.md).

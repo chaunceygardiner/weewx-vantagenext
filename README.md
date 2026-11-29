@@ -51,9 +51,10 @@ problems below.
 
 - **Fast recovery from read errors.**  A truncated LOOP packet abandons the batch and
   starts a new one at once — a gap of a few seconds.  The same condition in the built-in
-  driver can escalate until WeeWX restarts the driver, a 60-second outage.  And the one
-  place a healthy console is quiet for longer than the read timeout, the three seconds
-  after its own midnight, is waited out (3.1) rather than read as an error.  A port that goes
+  driver can escalate until WeeWX restarts the driver, a 60-second outage.  And the
+  times a healthy console is quiet for longer than a read used to wait, the three seconds
+  after its own midnight (3.1) and its pauses in the minutes after (3.5), are waited out
+  rather than read as errors.  A port that goes
   dead — a USB adapter that drops off the bus, a WeatherLinkIP whose network goes down — is
   closed and opened again by the driver (3.2), tried every five seconds until it is back
   (3.4), with no WeeWX restart.
