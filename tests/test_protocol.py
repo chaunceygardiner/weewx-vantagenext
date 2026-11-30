@@ -1067,7 +1067,9 @@ class TestWindCupLocation:
     def test_weectl_says_why_when_the_firmware_cannot_be_read(self, capsys, reads, reason):
         station = bare_station()
         station.port = ScriptedWrapper(reads)
-        VantageNextConfigurator.set_wind_cup(station, 2, True)
+        with pytest.raises(SystemExit) as exited:
+            VantageNextConfigurator.set_wind_cup(station, 2, True)
+        assert exited.value.code == 1
         captured = capsys.readouterr()
         assert 'Unable to set new wind cup type.' in captured.out
         assert reason in captured.err
@@ -1078,7 +1080,10 @@ class TestWindCupLocation:
         reads = (ver_reads(b'Oct 29 2019') + eeprom_reads(b'\x03') + eeprom_reads(b'\x03')
                  + [ACK, ACK, ACK] + setup_reads(setup_bits=0x12) + eeprom_reads(b'\x03'))
         station.port = ScriptedWrapper(reads)
-        VantageNextConfigurator.set_wind_cup(station, 2, True)
+        # A failure: exit status 1, and no later setter is run.
+        with pytest.raises(SystemExit) as exited:
+            VantageNextConfigurator.set_wind_cup(station, 2, True)
+        assert exited.value.code == 1
         captured = capsys.readouterr()
         assert 'read back as 3 after writing 2' in captured.err
         assert "weectl device --info" in captured.err
@@ -1327,7 +1332,10 @@ class TestWindCupLocation:
     def test_weectl_says_why_when_the_firmware_answers_nothing(self, capsys):
         station = bare_station()
         station.port = ScriptedWrapper([WAKE, b'\n\rOK\n\r'])
-        VantageNextConfigurator.set_wind_cup(station, 2, True)
+        # A failure: exit status 1, and no later setter is run.
+        with pytest.raises(SystemExit) as exited:
+            VantageNextConfigurator.set_wind_cup(station, 2, True)
+        assert exited.value.code == 1
         captured = capsys.readouterr()
         assert 'Unable to set new wind cup type.' in captured.out
         assert 'answered VER with nothing' in captured.err

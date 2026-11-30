@@ -57,7 +57,7 @@ commented, and they go on working as they did.
 | `model_type` | `2` | `1` = Vantage Pro, `2` = Vantage Pro2.  Only the owner of an original Vantage Pro sets it: a Vue is detected, whatever this says. |
 | `timeout` | `5.0` | Seconds to wait for the console to answer before giving up on a read.  A value under 5 is raised to 5, and the log says so at startup (4.5 from 3.1, 5 since 3.5): the console sends nothing for about three seconds after its own midnight and on some nights pauses for up to four and a half seconds in the minutes after, and the old default of four gave up on that silence just as it ended; see [the recovery page](recovery.md#the-consoles-midnight). |
 | `wait_before_retry` | `1.2` | Seconds to wait before trying a failed exchange again. |
-| `command_delay` | `0.5` | Seconds to wait after sending a command before looking for its acknowledgment. |
+| `command_delay` | `0.5` | Seconds to wait after sending a command before looking for its acknowledgment.  Not used with `type = advantage`: every reply on that connection is read to its end, however long it takes to come, and a `command_delay` left in `weewx.conf` is logged as not used. |
 | `max_tries` | `4` | How many times to try an exchange before giving up on it. |
 | `driver` | none | Always `user.vantagenext`.  It is how WeeWX finds this driver. |
 

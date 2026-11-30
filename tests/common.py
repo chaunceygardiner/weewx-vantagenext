@@ -317,6 +317,16 @@ def reply_reads(raw):
     return reads
 
 
+def command_reads(*reply_lines):
+    """Script the reply to a Davis text command as an advantage console's
+    port reads it: one byte, the five that complete OK between line endings,
+    then each line a byte at a time to its ending."""
+    reads = [b'\n', b'\rOK\n\r']
+    for line in reply_lines:
+        reads += [bytes([c]) for c in line + b'\n\r']
+    return reads
+
+
 def advtime_reads(console_time, synchronized=True):
     """Script one ADVTIME reply."""
     return reply_reads(advtime_reply(console_time, synchronized))
@@ -350,6 +360,11 @@ class ScriptedAdvantage(ScriptedWrapper):
     wants_protocol_5 = vantagenext.AdvantageWrapper.wants_protocol_5
     loop_fields_logged = False
     frame_size = vantagenext.AdvantageWrapper.frame_size
+    send_command = vantagenext.AdvantageWrapper.send_command
+    send_data = vantagenext.AdvantageWrapper.send_data
+    _command_reply = vantagenext.AdvantageWrapper._command_reply
+    COMMAND_LINE_MAX = vantagenext.AdvantageWrapper.COMMAND_LINE_MAX
+    send_data_with_crc16 = vantagenext.AdvantageWrapper.send_data_with_crc16
     _partial = b''
     _awaiting = False
 

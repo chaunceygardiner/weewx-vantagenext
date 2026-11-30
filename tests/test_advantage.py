@@ -31,6 +31,7 @@ import pytest
 
 from common import (ACK, ADV_E, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrapper, Waiting,
                     advdmp_reads, advdmp_reply, advtime_reads, advtime_reply, archive_page,
+                    command_reads,
                     archive_record_at,
                     bare_station, make_block, make_combined_frame, make_frame, make_frame_5,
                     make_loop1, make_loop2, make_record_2, make_record_3, make_record_4,
@@ -223,6 +224,20 @@ class TestTheFactory:
         assert made[0].address == ('console1', 22222)
         assert made[0].sent == [b'\n', b'ADVID\n', b'TEST\n'] and not any(sleeps)
 
+    def test_a_command_delay_in_weewx_conf_is_said_to_be_unused(self, monkeypatch, caplog):
+        # Left out, nothing is said of it: every reply on this connection is
+        # read to its end (TestTextCommands), and nothing waits for it.
+        with caplog.at_level(logging.INFO):
+            wrapper_on(monkeypatch, [b'\n\r', IDENTITY], command_delay='0.2')
+        assert lines(caplog) == [
+            'type               : advantage (weewx.conf)',
+            'host               : console1 (weewx.conf)',
+            'tcp_port           : 22222 (default)',
+            'command_delay      : not used with type = advantage',
+            'timeout            : 5.0 s (default)',
+            'wait_before_retry  : 1.2 s (default)']
+        assert all(r.levelno == logging.INFO for r in caplog.records)
+
     def test_a_tcp_send_delay_in_weewx_conf_is_said_to_be_unused_and_is_not_used(
             self, monkeypatch, caplog, sleeps):
         with caplog.at_level(logging.INFO):
@@ -234,8 +249,7 @@ class TestTheFactory:
             'tcp_port           : 22223 (weewx.conf)',
             'tcp_send_delay     : not used with type = advantage',
             'timeout            : 5.0 s (default)',
-            'wait_before_retry  : 1.2 s (default)',
-            'command_delay      : 0.5 s (default)']
+            'wait_before_retry  : 1.2 s (default)']
         assert all(r.levelno == logging.INFO for r in caplog.records)
         wrapper.openPort()
         wrapper.write(b'TEST\n')
@@ -2038,6 +2052,218 @@ class TestClock:
             station = VantageNext(type='ethernet', host='h', iss_id='1')
         assert station.time_change_windows
         assert any(line.startswith('time_change_window ') for line in lines(caplog))
+
+
+class TestTextCommands:
+    """A Davis text command on an advantage console's port: the real
+    AdvantageWrapper.send_command."""
+
+    GIVEN_UP = 'a reply to a command was given up on'
+    BARDATA = [b'BAR 29798', b'ELEVATION 11', b'DEW POINT 59', b'VIRTUAL TEMP 57', b'C 34',
+               b'R 1000', b'BARCAL -35', b'GAIN 0', b'OFFSET 0']
+
+    @pytest.mark.parametrize('command, reply', [
+        (b'START\n', []), (b'VER\n', [b'Oct 29 2019']), (b'BARDATA\n', BARDATA)],
+        ids=['no-lines', 'one-line', 'nine-lines'])
+    def test_the_reply_is_read_to_its_end_and_nothing_is_waited_for(self, sleeps, command,
+                                                                    reply):
+        port = ScriptedAdvantage([WAKE] + command_reads(*reply) + [WAKE])
+        port.command_delay = 30.0
+        assert port.send_command(command, lines=len(reply)) == reply
+        assert port.writes == [b'\n', command] and not any(sleeps)
+        # Nothing of the reply is left: the next wake-up is answered by its
+        # own newline's two bytes, and replaces nothing.
+        port.wakeup_console(1)
+        assert port.reads == [] and port.resyncs == []
+        assert port.writes == [b'\n', command, b'\n']
+
+    def test_the_callers_say_how_many_lines_their_replies_have(self):
+        station = station_on([WAKE] + command_reads(b'Oct 29 2019')
+                             + [WAKE] + command_reads(b'3.88')
+                             + [WAKE] + command_reads(b' 21193 0 0 238 0')
+                             + [WAKE] + command_reads(*self.BARDATA)
+                             + [WAKE] + command_reads() + [WAKE] + command_reads()
+                             + [WAKE] + command_reads())
+        assert station.getFirmwareDate() == b'Oct 29 2019'
+        assert station.getFirmwareVersion() == b'3.88'
+        assert station.getRX() == (21193, 0, 0, 238, 0)
+        assert station.getBarData()[6] == pytest.approx(-0.035)
+        station.startLogger()
+        station.stopLogger()
+        station.setLamp('ON')
+        assert station.port.reads == [] and station.port.resyncs == []
+
+    def test_a_refusal_ends_the_command_at_once_and_keeps_the_connection(self, caplog):
+        port = ScriptedAdvantage([WAKE, b'\x21', WAKE] + command_reads())
+        with caplog.at_level(logging.DEBUG), pytest.raises(vantagenext.ConsoleRefused,
+                                                           match='refused BAR=31000 11'):
+            port.send_command(b'BAR=31000 11\n')
+        assert port.writes == [b'\n', b'BAR=31000 11\n'] and port.resyncs == []
+        assert lines(caplog) == []
+        # The same connection takes the next command.
+        assert port.send_command(b'START\n') == []
+        assert port.reads == [] and port.resyncs == []
+
+    @pytest.mark.parametrize('bad', [
+        [b'\n', b'\rNO\n\r'],                      # not OK
+        [b'X'],                                      # not a reply at all
+        [b'\n', b'\rOK\n\r', b'O', TIMED_OUT],       # a line that stops part way
+        [TIMED_OUT],                                 # no reply
+    ], ids=['not-ok', 'not-a-reply', 'part-of-a-line', 'silence'])
+    def test_a_reply_given_up_on_gets_a_new_connection_after_every_try(self, caplog, bad):
+        port = ScriptedAdvantage(([WAKE] + bad) * 2 + [WAKE] + command_reads(b'3.88'))
+        with caplog.at_level(logging.INFO), pytest.raises(weewx.RetriesExceeded):
+            port.send_command(b'VER\n', max_tries=2, lines=1)
+        assert port.writes == [b'\n', b'VER\n'] * 2
+        # After the last try too: the command that follows is answered
+        # cleanly.
+        assert port.resyncs == [self.GIVEN_UP] * 2
+        assert lines(caplog) == ['Max retries exceeded while sending command VER']
+        assert port.send_command(b'NVER\n', lines=1) == [b'3.88']
+        assert port.reads == []
+
+    def test_a_line_that_does_not_end_is_given_up_on_at_its_limit(self):
+        long_line = [b'x'] * AdvantageWrapper.COMMAND_LINE_MAX
+        port = ScriptedAdvantage([WAKE, b'\n', b'\rOK\n\r'] + long_line)
+        with pytest.raises(weewx.RetriesExceeded):
+            port.send_command(b'VER\n', max_tries=1, lines=1)
+        assert port.reads == [] and port.resyncs == [self.GIVEN_UP]
+
+    def test_a_try_whose_wake_up_fails_wrote_nothing_and_replaces_nothing(self):
+        port = ScriptedAdvantage([TIMED_OUT] * 4)
+        with pytest.raises(weewx.RetriesExceeded):
+            port.send_command(b'VER\n', max_tries=2, lines=1)
+        assert port.reads == []
+        assert b'VER\n' not in port.writes and port.resyncs == []
+
+    def test_a_shutdown_raised_while_reading_passes_through(self):
+        class Terminate(Exception):
+            """weewxd's."""
+        port = ScriptedAdvantage([WAKE, Terminate()])
+        with pytest.raises(Terminate):
+            port.send_command(b'VER\n', lines=1)
+        assert port.resyncs == []
+
+    def test_a_late_reply_on_a_real_connection_is_one_send(self, monkeypatch, sleeps):
+        # The real port over a scripted socket.  Nothing is waiting when the
+        # command has been sent (the socket's look finds nothing), and the
+        # reply then comes in pieces: one send, one connection, the reply.
+        wrapper, made = opened_on(monkeypatch, [
+            b'\n\r', b'\n', b'\rO', b'K\n\r'] + [bytes([c]) for c in b'Oct 29 2019\n\r'])
+        wrapper.command_delay = 0.0
+        assert wrapper.send_command(b'VER\n', lines=1) == [b'Oct 29 2019']
+        assert made[0].sent[2:] == [b'\n', b'VER\n'] and len(made) == 1
+        assert made[0].recvs == [] and wrapper._partial == b'' and not any(sleeps)
+
+    def test_the_base_takes_the_count_and_does_not_use_it(self):
+        for count in (0, 1, 9):
+            port = ScriptedWrapper([WAKE, b'\n\rOK\n\rOct 29 2019\n\r'])
+            assert port.send_command(b'VER\n', lines=count) == [b'Oct 29 2019']
+            assert port.writes == [b'\n', b'VER\n']
+
+
+class TestWriteData:
+    """The data of an EEPROM write on an advantage console's port: the real
+    AdvantageWrapper.send_data_with_crc16."""
+
+    NOT_ACKED = 'a write was not acknowledged'
+    SENT = b'\x04' + struct.pack('>H', vantagenext.crc16(b'\x04'))
+
+    @pytest.mark.parametrize('max_tries', [1, 3])
+    def test_an_ack_returns_after_one_send(self, max_tries):
+        port = ScriptedAdvantage([ACK])
+        port.send_data_with_crc16(b'\x04', max_tries=max_tries)
+        assert port.writes == [self.SENT] and port.resyncs == []
+
+    @pytest.mark.parametrize('max_tries', [1, 3])
+    @pytest.mark.parametrize('answer', [TIMED_OUT, b'\x18', b'X'],
+                             ids=['silence', 'can', 'other'])
+    def test_data_not_acknowledged_is_sent_once_and_the_connection_replaced(
+            self, caplog, max_tries, answer):
+        port = ScriptedAdvantage([answer])
+        with caplog.at_level(logging.INFO), pytest.raises(weewx.CRCError):
+            port.send_data_with_crc16(b'\x04', max_tries=max_tries)
+        assert port.writes == [self.SENT] and port.resyncs == [self.NOT_ACKED]
+        assert lines(caplog) == [
+            'Unable to pass CRC16 check while sending data to Vantage console']
+
+    def test_a_refusal_of_the_data_keeps_the_connection(self, caplog):
+        port = ScriptedAdvantage([b'\x21'])
+        with caplog.at_level(logging.INFO), pytest.raises(vantagenext.ConsoleRefused):
+            port.send_data_with_crc16(b'\x04')
+        assert port.writes == [self.SENT] and port.resyncs == [] and lines(caplog) == []
+
+    def test_a_command_line_the_console_refuses_is_a_refusal_and_is_logged_as_before(
+            self, caplog):
+        # The console refuses a write to its time zone at the line, before
+        # any data: one NAK in place of the ACK.
+        station = station_on([b'\x21', WAKE] + command_reads())
+        with caplog.at_level(logging.INFO), pytest.raises(vantagenext.ConsoleRefused):
+            station.setTZcode(4)
+        assert station.port.writes == [b'EEBWR 16 01\n'] and station.port.resyncs == []
+        assert lines(caplog) == ['send_data: no <ACK> received from Vantage console']
+        # The connection is kept: the next command is answered on it.
+        assert station.port.send_command(b'START\n') == []
+
+    def test_a_refusal_is_not_asked_again_by_the_drivers_own_retries(self):
+        # The three loops that try an exchange max_tries times: a refusal
+        # passes through each at its first try.
+        station = station_on([b'\x21'], max_tries=4)
+        with pytest.raises(vantagenext.ConsoleRefused):
+            station._getEEPROM_value(0x2B)
+        assert station.port.writes == [b'EEBRD 2B 1\n']
+        station = station_on([WAKE, b'\x21'], max_tries=4)
+        with pytest.raises(vantagenext.ConsoleRefused):
+            station.clearLog()
+        assert station.port.writes == [b'\n', b'CLRLOG\n']
+        station = station_on([b'\x21'], max_tries=4)
+        with pytest.raises(vantagenext.ConsoleRefused):
+            station._determine_hardware()
+        assert station.port.writes == [b'WRD\x12\x4d\n']
+
+    def test_an_exchange_that_fails_otherwise_is_still_tried_again(self):
+        station = station_on([b'X', WAKE, ACK, b'\x12' + struct.pack('>H', vantagenext.crc16(b'\x12'))],
+                             max_tries=4)
+        assert station._getEEPROM_value(0x2B) == (0x12,)
+        assert station.port.writes == [b'EEBRD 2B 1\n', b'\n', b'EEBRD 2B 1\n']
+
+    @pytest.mark.parametrize('answer, error', [
+        (b'\x21', vantagenext.ConsoleRefused), (b'X', weewx.WeeWxIOError)])
+    def test_a_loop_request_not_acknowledged_fails_as_it_did(self, caplog, answer, error):
+        # weewxd's requests come through send_data too: the same line, no
+        # retry, and an error its handlers catch as before.
+        station = station_on([WAKE, answer])
+        with caplog.at_level(logging.INFO), pytest.raises(weewx.WeeWxIOError) as raised:
+            list(station.protocol.loop_batch(1))
+        # The error's words, which weewxd's lines quote, are the same for both.
+        assert type(raised.value) is error
+        assert str(raised.value) == 'No <ACK> received from Vantage console'
+        assert station.port.writes == [b'\n', b'ADVLOOP 3 1\n'] and station.port.resyncs == []
+        assert lines(caplog)[0] == 'send_data: no <ACK> received from Vantage console'
+
+    def test_a_setter_whose_data_is_never_acknowledged_sends_it_once(self):
+        # setTZcode's writes take the base's three tries by default.
+        station = station_on([ACK, TIMED_OUT])
+        with pytest.raises(weewx.CRCError):
+            station.setTZcode(4)
+        assert station.port.writes == [b'EEBWR 16 01\n',
+                                       b'\x00' + struct.pack('>H', vantagenext.crc16(b'\x00'))]
+        assert station.port.resyncs == [self.NOT_ACKED]
+
+    def test_on_a_real_connection_the_error_stands_when_the_new_connection_cannot_be_made(
+            self, monkeypatch, sleeps):
+        wrapper, made = opened_on(monkeypatch, [socket.timeout('timed out')],
+                                  ConnectionRefusedError(111, 'Connection refused'))
+        with pytest.raises(weewx.CRCError):
+            wrapper.send_data_with_crc16(b'\x04')
+        assert made[0].sent[2:] == [self.SENT] and made[0].closed
+        assert not wrapper.connected()
+
+    def test_the_base_still_sends_three_times(self):
+        port = ScriptedWrapper([b'\x18'] * 3)
+        with pytest.raises(weewx.CRCError):
+            port.send_data_with_crc16(b'\x04')
+        assert port.writes == [self.SENT] * 3
 
 
 class TestWeectlDevice:

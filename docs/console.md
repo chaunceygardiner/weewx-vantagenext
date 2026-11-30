@@ -119,6 +119,23 @@ As well as the built-in driver's report, it shows the console's midnight jump an
 driver has learned about its clock.  See
 [What `weectl device --info` shows](clock.md#what-weectl-device---info-shows).
 
+## When the console does not accept a command
+
+A `weectl device` action that the console does not answer, or refuses, ends in one line on
+the standard error and exit status 1, with every type of console:
+
+| It says | Because |
+|---|---|
+| `Could not start with the console: ....` | The connection could not be opened, the console did not wake, or it did not answer the driver's first questions (its settings, its model).  No action was begun. |
+| `The console refused the command.  If this was a setting, check it with weectl device --info.` | An advantage console answered that it will not do it: a value out of range, or a setting it could not save.  The driver does not ask again. |
+| `The command failed: ....  If this was a setting, check it with weectl device --info.` | Anything else: no answer after the driver's tries, or an answer that could not be read. |
+
+An action is several exchanges with the console, and one that fails part way may have made
+part of its change: that is why the line sends you to `--info` and does not say what was
+set.  `--set-wind-cup` prints its own two lines when the console does not answer it or refuses
+it, and also exits with status 1.  An action the driver itself declines (a value it will not send,
+a `Nothing done.`) is not one of these.
+
 ## With an advantage console
 
 With `type = advantage` (3.5) three options behave differently, because the console stamps
@@ -162,9 +179,10 @@ changing one, think of the other hosts:
   a Davis console that is a few days of records; here it can be years.  The records each
   host has already stored in its own database are not touched.
 - **`--set-transmitter-type`** changes what the console listens to, for every host.
-- **`--set-dst`, `--set-tz-code` and `--set-tz-offset`** are stored, and `--info` shows them,
-  but the console does not use them: its time zone is its computer's.  The console's computer
-  and every host must be set to the same time zone.
+- **`--set-dst`, `--set-tz-code` and `--set-tz-offset`** are refused: the console's time zone
+  is its computer's, and `weectl device` says `The console refused the command.`  `--info`
+  shows the zone the console keeps.  The console's computer and every host must be set to
+  the same time zone.
 - **`--logger-summary`** covers the console's newest 2,560 records, the memory of a Davis
   console, where `--dump` brings every record it has.
 

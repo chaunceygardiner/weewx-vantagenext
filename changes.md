@@ -39,6 +39,21 @@
   `weectl station reconfigure` offers `advantage` among the connection types
   and asks for the console's host.  `type = ethernet` works with an advantage console as before, as with any
   Davis console.
+- A weectl device action the console does not accept ends in one line and
+  exit status 1, where it ended in a traceback: `Could not start with the console`,
+  `The console refused the command` (an advantage console's refusal) or `The
+  command failed`, the last two sending you to --info to check a setting.
+  --set-wind-cup, which already printed its own lines for a console that
+  did not answer, now exits with status 1 too.  The line names a command as it was sent (`LAMPS 1`).  A Davis console's and a WeatherLinkIP's tries are as they were.
+- With `type = advantage` the reply to a Davis text command (weectl device's
+  VER, NVER, RXCHECK, BARDATA, BAR=, SETPER, LAMPS, START and STOP) is read
+  to its end, and the data of an EEPROM write is sent once: a reply or an
+  acknowledgment that came late was taken for a failure and the command
+  sent again.  A command the console refuses is not tried again; that
+  includes --set-dst, --set-tz-code and --set-tz-offset, which an advantage
+  console refuses, its time zone being its computer's.
+  `command_delay` is not used with this type, and one in weewx.conf is
+  logged as not used.
 - weectl device --info names the console's time zone beside its code:
   `Time zone code: 4 (GMT-08:00) Pacific Time, Tijuana`, and --set-tz-code
   names the zone it set.

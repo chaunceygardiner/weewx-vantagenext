@@ -94,12 +94,23 @@ def confeditor_loader():
 # A few handy constants:
 _ack = b'\x06'
 _resend = b'\x15'  # NB: The Davis documentation gives this code as 0x21, but it's actually decimal 21
+# What an advantage console answers a command it refuses with, in place of
+# the reply: one byte, and nothing after it.
+_nak = b'\x21'
 
 # ===============================================================================
 #                           class ShortReadIOError
 # ===============================================================================
 class ShortReadIOError(weewx.WeeWxIOError):
     """Exception raised when too few bytes read from serial port."""
+
+
+class ConsoleRefused(weewx.WeeWxIOError):
+    """An advantage console refused a command: it answered with its NAK, one
+    byte, in place of the reply.  The console would refuse the same command
+    the same way, so it is not tried again, and the connection, whose place
+    is known, is kept.  A WeeWxIOError, so that whatever catches a command
+    that failed catches this."""
 
 # ===============================================================================
 #                           class BaseWrapper
@@ -225,10 +236,15 @@ class BaseWrapper:
         log.error("Unable to pass CRC16 check while sending data to Vantage console")
         raise weewx.CRCError("Unable to pass CRC16 check while sending data to Vantage console")
 
-    def send_command(self, command, max_tries=3):
+    def send_command(self, command, max_tries=3, lines=0):
         """Send a command to the console, then look for the byte string 'OK' in the response.
 
-        Any response from the console is split on \n\r characters and returned as a list."""
+        Any response from the console is split on \n\r characters and returned as a list.
+
+        lines is how many lines the reply has after its OK.  It is not used
+        here: on a serial line, and through a WeatherLinkIP, the reply is
+        whatever has come after command_delay.  An advantage console's port
+        reads exactly that many (AdvantageWrapper.send_command)."""
 
         for count in range(max_tries):
             try:
@@ -253,8 +269,9 @@ class BaseWrapper:
                 pass
             log.debug("send_command; try #%d failed", count + 1)
 
-        log.error("Max retries exceeded while sending command %s", command)
-        raise weewx.RetriesExceeded("Max retries exceeded while sending command %s" % command)
+        text = command.strip().decode('ascii', 'replace')
+        log.error("Max retries exceeded while sending command %s", text)
+        raise weewx.RetriesExceeded("Max retries exceeded while sending command %s" % text)
 
 
     def get_data_with_crc16(self, nbytes, prompt=None, max_tries=3):
@@ -760,8 +777,22 @@ class EthernetWrapper(BaseWrapper):
 #      that were never asked for, bytes that are neither a frame nor the
 #      answer, a reply given up on part way (ADVTIME, ADVDMP, and a Davis
 #      command's reply with a CRC: get_data_with_crc16 here asks once,
-#      where the base asks again with RESEND): the connection is closed and
-#      a new one opened, which holds nothing of the old one's.
+#      where the base asks again with RESEND; a Davis text command's reply,
+#      which send_command here reads to its end, the caller saying how many
+#      lines it has, where the base reads whatever has come after
+#      command_delay; and the answer to the data of an EEPROM write, which
+#      send_data_with_crc16 here sends once, where the base sends it again):
+#      the connection is closed and a new one opened, which holds nothing
+#      of the old one's.  A refusal is not such a place: the console's NAK
+#      is one byte with nothing after it, so the connection is kept, the
+#      command is not tried again, and the error raised is ConsoleRefused,
+#      which says that it was a refusal (of a text command, of the data of
+#      a write, or of a command line: send_data here, which is otherwise
+#      the base's).  The download's
+#      request is the exception: a refused ADVDMP is handled as any other
+#      failure of that exchange, with a new connection (archive_records),
+#      for a console that says a protocol and refuses its request is at
+#      fault, and the download's recovery is one rule.
 #      A flush removes only what has already arrived, and what comes after
 #      it would be read as something else.  The last stamp is the driver's
 #      and is not touched, so the next ADVLOOP has the console send again
@@ -1118,6 +1149,117 @@ class AdvantageWrapper(EthernetWrapper):
             self.resync(why)
         except weewx.WeeWxIOError:
             pass
+
+    def send_data(self, data):
+        """Send a command line and read the console's one-byte answer: see
+        the base, whose ERROR line, whose error's words and whose no retry
+        this keeps (weewxd's LOOP and download requests come this way too,
+        and what they log of a failure is as it was).  What differs is the
+        class of the error for a NAK, the console refusing the line:
+        ConsoleRefused, a WeeWxIOError like the base's, so nothing that
+        catches the one misses the other, and weectl device can say it was
+        refused."""
+        self.write(data)
+        _resp = self.read()
+        if _resp == _ack:
+            return
+        log.error("send_data: no <ACK> received from Vantage console")
+        if _resp == _nak:
+            raise ConsoleRefused("No <ACK> received from Vantage console")
+        raise weewx.WeeWxIOError("No <ACK> received from Vantage console")
+
+    # The longest line of a text command's reply that is read before it is
+    # given up on.  The longest any reply has is under 30 bytes (BARDATA's
+    # "VIRTUAL TEMP <n>", RXCHECK's five numbers).
+    COMMAND_LINE_MAX = 64
+
+    def send_command(self, command, max_tries=3, lines=0):
+        """Send a Davis text command and return the lines of its reply after
+        the OK, as the base does.  Here the reply is read to its end, each
+        read waiting up to the read timeout, and command_delay is not used:
+        the reply is 'OK' between line endings and then `lines` lines, which
+        the caller states, so its end is known and a reply that is late is
+        waited for.  (The base looks once, command_delay after sending; a
+        reply later than that is taken for a failure, its first two bytes
+        are then read by the next wake-up as the answer to its newline, and
+        the command is sent again.)
+
+        A refusal, the one byte NAK in place of the reply, raises
+        ConsoleRefused at once: no further try, and no new connection, the
+        port's place being known.  Any other try that fails after the
+        command was written gets a new connection after it, the last try
+        included (rule 3 of "An advantage console"): what has come and what
+        may still come must not be read as the next reply.  A try whose
+        wake-up failed wrote nothing and replaces nothing.  Only WeeWxIOError
+        is caught."""
+        for count in range(max_tries):
+            asked = False
+            try:
+                self.wakeup_console(max_tries=max_tries)
+                asked = True
+                self.write(command)
+                reply = self._command_reply(command, lines)
+                if reply is not None:
+                    return reply
+            except ConsoleRefused:
+                raise
+            except weewx.WeeWxIOError:
+                # Caught an error. Keep trying...
+                pass
+            if asked:
+                self._replace("a reply to a command was given up on")
+            log.debug("send_command; try #%d failed", count + 1)
+
+        text = command.strip().decode('ascii', 'replace')
+        log.error("Max retries exceeded while sending command %s", text)
+        raise weewx.RetriesExceeded("Max retries exceeded while sending command %s" % text)
+
+    def _command_reply(self, command, lines):
+        """Read the reply to a text command just written: its lines after the
+        OK, without their endings, or None if what came is not that reply.
+        Raises ConsoleRefused for a NAK, which is read alone: nothing comes
+        after it."""
+        first = self.read(1)
+        if first == _nak:
+            raise ConsoleRefused("The console refused %s"
+                                 % command.strip().decode('ascii', 'replace'))
+        if first != b'\n' or self.read(5) != b'\rOK\n\r':
+            return None
+        reply = []
+        for unused_count in range(lines):
+            line = b''
+            while not line.endswith(b'\n\r'):
+                if len(line) >= self.COMMAND_LINE_MAX:
+                    return None
+                line += self.read(1)
+            reply.append(line[:-2])
+        return reply
+
+    def send_data_with_crc16(self, data, max_tries=3):
+        """Send data with its CRC and read the console's one-byte answer: see
+        the base.  Here the data is sent ONCE, whatever max_tries is.  TCP
+        loses nothing, so an ACK that has not come is late: sent again, the
+        data is received twice, the second copy as the console's next
+        command.  An ACK returns.  A NAK is the console refusing the change
+        (it could not run with it, or could not save it): ConsoleRefused,
+        and the connection is kept.  Anything else, a CAN for a CRC the
+        console did not accept or a read that failed, gets a new connection
+        (rule 3 of "An advantage console") and the base's error."""
+        self.write(data + struct.pack(">H", crc16(data)))
+        try:
+            _resp = self.read()
+        except weewx.WeeWxIOError as e:
+            self._replace("a write was not acknowledged")
+            log.error("Unable to pass CRC16 check while sending data to Vantage console")
+            raise weewx.CRCError("Unable to pass CRC16 check while sending data to Vantage "
+                                 "console") from e
+        if _resp == _ack:
+            return
+        if _resp == _nak:
+            raise ConsoleRefused("The console refused the data of a write")
+        self._replace("a write was not acknowledged")
+        log.error("Unable to pass CRC16 check while sending data to Vantage console")
+        raise weewx.CRCError("Unable to pass CRC16 check while sending data to Vantage console")
 
     def get_data_with_crc16(self, nbytes, prompt=None, max_tries=3):
         """Get a packet of data and check its CRC: see the base.  Here the
@@ -4833,6 +4975,9 @@ class VantageNext(weewx.drivers.AbstractDevice):
                 self.port.send_data(b"CLRLOG\n")
                 log.info("Archive memory cleared.")
                 return
+            except ConsoleRefused:
+                # An advantage console's refusal: it is not asked again.
+                raise
             except weewx.WeeWxIOError:
                 # Caught an error. Keey trying...
                 continue
@@ -4860,7 +5005,7 @@ class VantageNext(weewx.drivers.AbstractDevice):
 
     def getBarData(self):
         """Gets barometer calibration data. Returns as a 9 element list."""
-        _bardata = self.port.send_command(b"BARDATA\n")
+        _bardata = self.port.send_command(b"BARDATA\n", lines=9)
         # An answer cut short (the rest not yet arrived, on a slow link) is
         # an I/O error, not an exception no handler expects.
         try:
@@ -4892,7 +5037,7 @@ class VantageNext(weewx.drivers.AbstractDevice):
         """The first line of a command's answer.  An 'OK' with nothing after
         it (the rest not yet arrived, on a slow link) is an I/O error, not an
         IndexError that no handler expects."""
-        lines = self.port.send_command(command)
+        lines = self.port.send_command(command, lines=1)
         if not lines:
             raise weewx.WeeWxIOError("The console answered %s with nothing after its OK"
                                      % command.strip().decode('ascii'))
@@ -5030,6 +5175,9 @@ class VantageNext(weewx.drivers.AbstractDevice):
                 log.debug("Hardware type is %d", self.hardware_type)
                 # 16 = Pro, Pro2, 17 = Vue
                 return self.hardware_type
+            except ConsoleRefused:
+                # An advantage console's refusal: it is not asked again.
+                raise
             except weewx.WeeWxIOError as e:
                 log.error("_determine_hardware; retry #%d: '%s'", count, e)
 
@@ -5190,6 +5338,9 @@ class VantageNext(weewx.drivers.AbstractDevice):
                 _buffer = self.port.get_data_with_crc16(nbytes + 2, max_tries=1)
                 _value = struct.unpack(v_format, _buffer[:-2])
                 return _value
+            except ConsoleRefused:
+                # An advantage console's refusal: it is not asked again.
+                raise
             except weewx.WeeWxIOError:
                 continue
 
@@ -5242,6 +5393,10 @@ class VantageNext(weewx.drivers.AbstractDevice):
                 # Not obsolete: it belongs to the other type (a station moved
                 # from type = ethernet has it).  One ordinary line, no warning.
                 log.info('%-19s: not used with type = advantage', 'tcp_send_delay')
+            if 'command_delay' in vp_dict:
+                # Nor is this: every reply on this connection is read to its
+                # end, however long it takes to come.
+                log.info('%-19s: not used with type = advantage', 'command_delay')
             wrapper = AdvantageWrapper(hostname, tcp_port, timeout,
                                        wait_before_retry, command_delay,
                                        loop_request_set='loop_request' in vp_dict)
@@ -5255,7 +5410,8 @@ class VantageNext(weewx.drivers.AbstractDevice):
                                     "weewx.conf says %s s; raised to %s s, the least a read "
                                     "waits with this driver" % (configured, MIN_READ_TIMEOUT))
         VantageNext._log_option(vp_dict, 'wait_before_retry', '%s s' % wait_before_retry)
-        VantageNext._log_option(vp_dict, 'command_delay', '%s s' % command_delay)
+        if connection_type != "advantage":
+            VantageNext._log_option(vp_dict, 'command_delay', '%s s' % command_delay)
         return wrapper
 
     @staticmethod
@@ -6421,9 +6577,8 @@ class AdvantageProtocol:
         taken against the host's time at the send, and the wait for the reply
         is no part of it.  The reply is read until it is whole, each read
         waiting up to the read timeout, however command_delay is set.
-        (send_command reads whatever has come after command_delay, gives no
-        time of the send, and its retry would hide which try the time
-        belongs to.)"""
+        (send_command gives no time of the send, and its retry would hide
+        which try the time belongs to.)"""
         for unused_count in range(self.max_tries):
             asked = False
             try:
@@ -6873,7 +7028,37 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
         if options.set_tz_code is not None and options.set_tz_offset is not None:
             parser.error("Cannot specify both --set-tz-code and --set-tz-offset")
 
-        station = VantageNext(**config_dict[DRIVER_NAME])
+        # Whatever the console does not accept ends in a sentence and exit
+        # status 1, not a traceback (which also exits 1): for every type of
+        # console.  The sentences claim nothing about what was set: an action
+        # is several exchanges, and one that fails part way may have set
+        # some of it.  Only WeeWxIOError is caught (and, while the station
+        # is made, the system's own error for a port that will not open); a
+        # bad argument (ViolatedPrecondition) and everything else pass
+        # through.
+        try:
+            station = VantageNext(**config_dict[DRIVER_NAME])
+        except (weewx.WeeWxIOError, OSError) as e:
+            # OSError: a serial port that cannot be opened (no such device,
+            # no permission) is pyserial's error, which the driver lets
+            # through.  (WeeWxIOError is one too; both are named for the
+            # reader.)
+            sys.exit(self.NOT_REACHED % str(e).rstrip('. '))
+        try:
+            self._run_actions(station, options, config_dict)
+        except ConsoleRefused:
+            sys.exit(self.REFUSED)
+        except weewx.WeeWxIOError as e:
+            sys.exit(self.FAILED % str(e).rstrip('. '))
+
+    NOT_REACHED = "Could not start with the console: %s."
+    REFUSED = ("The console refused the command.  If this was a setting, check it with "
+               "weectl device --info.")
+    FAILED = ("The command failed: %s.  If this was a setting, check it with weectl device "
+              "--info.")
+
+    def _run_actions(self, station, options, config_dict):
+        """Each action the options ask for, in turn."""
         # The clock state is READ for --info and --set-time.  weectl device
         # runs as whoever runs it, which need not be the user weewxd runs as
         # (sudo weectl with a package install, where weewxd runs as weewx),
@@ -7295,7 +7480,8 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
         except weewx.WeeWxIOError as e:
             print("Unable to set new wind cup type.")
             print("Reason: %s" % e, file=sys.stderr)
-            return
+            # The console did not answer: a failure, as below.
+            sys.exit(1)
 
         print("Old wind cup type is %d (%s), new one is %d (%s)."
               % (old_wind_cup_type,
@@ -7318,7 +7504,9 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
                     print("Setting the wind cup type failed: %s" % e, file=sys.stderr)
                     print("Check what the console holds with 'weectl device --info'.",
                           file=sys.stderr)
-                    return
+                    # A failure, and no later setter on this command line is
+                    # run on a connection whose place may not be known.
+                    sys.exit(1)
                 print("Wind cup type set to %d (%s)."
                       % (wind_cup_type, VantageNext.wind_cup_dict.get(wind_cup_type, 'unknown')))
             else:

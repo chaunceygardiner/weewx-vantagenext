@@ -15,10 +15,17 @@ the option parsing, validation, and dispatch ABOVE the console protocol
 (which test_protocol.py covers)."""
 
 import datetime
+import optparse
+import struct
 import types
 
-from common import ClockConsole, FakeClock, clock_station
+import pytest
+import weewx
 
+from common import (ACK, WAKE, ClockConsole, FakeClock, ScriptedAdvantage, ScriptedWrapper,
+                    bare_station, clock_station)
+
+import vantagenext
 from vantagenext import (VantageNextConfEditor, VantageNextConfigurator,
                          VantageNextService)
 
@@ -276,3 +283,108 @@ class TestSetTime:
         VantageNextConfigurator.set_time(clock_station(clock, console, day_start_jump=3.6))
         assert 'Not set: in the 600 seconds after midnight' in capsys.readouterr().out
         assert console.sets == []
+
+
+# What setTZcode sends after its first line: one zero byte and its CRC.
+DATA_0 = b'\x00' + struct.pack('>H', vantagenext.crc16(b'\x00'))
+
+
+class TestAFailedAction:
+    """do_options: an action the console does not accept ends in a sentence
+    on the standard error and exit status 1, for every type of console."""
+
+    @staticmethod
+    def run(monkeypatch, args, station):
+        """do_options for these arguments, with the station it would make."""
+        def make(**vp):
+            if isinstance(station, BaseException):
+                raise station
+            return station
+        monkeypatch.setattr(vantagenext, 'VantageNext', make)
+        configurator = VantageNextConfigurator()
+        parser = optparse.OptionParser()
+        configurator.add_options(parser)
+        options, unused = parser.parse_args(args)
+        config = {'WEEWX_ROOT': '/nowhere', 'VantageNext': {'type': 'serial', 'port': '/dev/x'},
+                  'DatabaseTypes': {'SQLite': {'SQLITE_ROOT': 'archive'}}}
+        configurator.do_options(options, parser, config, False)
+
+    def exits_with(self, monkeypatch, args, station):
+        """The sentence the action exits with.  sys.exit(sentence) prints it
+        on the standard error and exits with status 1."""
+        with pytest.raises(SystemExit) as exited:
+            self.run(monkeypatch, args, station)
+        assert isinstance(exited.value.code, str)
+        return exited.value.code
+
+    def test_a_console_that_cannot_be_reached(self, monkeypatch):
+        said = self.exits_with(monkeypatch, ['--info'],
+                               weewx.WeeWxIOError('Unable to wake up Vantage console.'))
+        assert said == 'Could not start with the console: Unable to wake up Vantage console.'
+
+    @pytest.mark.parametrize('error, said', [
+        # pyserial's, for a port that is not there: an OSError.
+        (OSError(2, "could not open port /dev/vantage: No such file or directory"),
+         "Could not start with the console: [Errno 2] could not open port /dev/vantage: "
+         "No such file or directory."),
+        # A message that ends with a period and a space, as this one does.
+        (weewx.WeeWxIOError("Unable to read hardware type. Check for 2nd instance of weewx. "
+                            "Also, try power cycling. "),
+         "Could not start with the console: Unable to read hardware type. Check for 2nd "
+         "instance of weewx. Also, try power cycling."),
+    ], ids=['no-port', 'period-and-space'])
+    def test_a_station_that_cannot_be_made_is_one_sentence(self, monkeypatch, error, said):
+        assert self.exits_with(monkeypatch, ['--info'], error) == said
+
+    def test_an_error_that_is_not_the_consoles_is_not_caught(self, monkeypatch):
+        with pytest.raises(ZeroDivisionError):
+            self.run(monkeypatch, ['--info'], ZeroDivisionError())
+
+    @pytest.mark.parametrize('args, reads, writes', [
+        # The archive cleared, which the console could not save.
+        (['--clear-memory', '-y'], [WAKE, b'\x21'], [b'\n', b'CLRLOG\n']),
+        # A text command.
+        (['--set-lamp=on'], [WAKE, b'\x21'], [b'\n', b'LAMPS 1\n']),
+        # A write to the time zone, which the console refuses at the line.
+        (['--set-tz-code=10'], [b'\x21'], [b'EEBWR 16 01\n']),
+        (['--set-tz-offset=-800'], [b'\x21'], [b'EEBWR 16 01\n']),
+        (['--set-dst=auto'], [b'\x21'], [b'EEBWR 12 01\n']),
+        # The data of a write, which it could not save.
+        (['--set-tz-code=10'], [ACK, b'\x21'], [b'EEBWR 16 01\n', DATA_0]),
+    ], ids=['clear-memory', 'text-command', 'tz-code', 'tz-offset', 'dst', 'eeprom-data'])
+    def test_an_advantage_consoles_refusal_is_said_and_not_tried_again(self, monkeypatch,
+                                                                       args, reads, writes):
+        station = bare_station(port=ScriptedAdvantage(reads))
+        said = self.exits_with(monkeypatch, args, station)
+        assert said == ('The console refused the command.  If this was a setting, check it '
+                        'with weectl device --info.')
+        assert station.port.writes == writes and station.port.resyncs == []
+
+    def test_a_davis_console_is_tried_as_before_and_then_the_failure_is_said(self, monkeypatch):
+        # Three tries, each a wake-up and the command, each answered with one
+        # byte that is not OK: the base's retries are not changed.
+        station = bare_station(port=ScriptedWrapper([WAKE, b'\x21'] * 3), max_tries=3)
+        said = self.exits_with(monkeypatch, ['--set-lamp=on'], station)
+        assert said == ("The command failed: Max retries exceeded while sending command "
+                        "LAMPS 1.  If this was a setting, check it with weectl device "
+                        "--info.")
+        assert station.port.writes == [b'\n', b'LAMPS 1\n'] * 3
+
+    def test_an_action_that_sets_nothing_fails_with_the_same_sentence(self, monkeypatch):
+        station = bare_station(port=ScriptedWrapper([]))
+
+        def no_packets(*args, **kwargs):
+            raise weewx.RetriesExceeded('Max tries exceeded while getting LOOP data.')
+        station.genDavisLoopPackets = no_packets
+        said = self.exits_with(monkeypatch, ['--current'], station)
+        assert said.startswith('The command failed: Max tries exceeded while getting LOOP data.  ')
+
+    def test_an_argument_the_driver_will_not_send_still_raises(self, monkeypatch):
+        station = bare_station(port=ScriptedWrapper([]))
+        with pytest.raises(weewx.ViolatedPrecondition):
+            self.run(monkeypatch, ['--set-tz-code=99'], station)
+
+    def test_an_action_that_succeeds_returns_normally(self, monkeypatch, capsys):
+        station = bare_station(port=ScriptedWrapper([WAKE, b'\n\rOK\n\r']))
+        self.run(monkeypatch, ['--set-lamp=on'], station)
+        assert capsys.readouterr().err == ''
