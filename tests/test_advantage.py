@@ -1051,6 +1051,44 @@ class TestNoConnection:
         opened.closePort()
         assert sockets[0].sent[2:] == [b'\n'] and sockets[0].closed
 
+    @pytest.mark.parametrize('fails', ['sendall', 'shutdown'])
+    def test_closing_a_connection_the_console_has_reset_logs_nothing(self, monkeypatch, caplog,
+                                                                     fails):
+        # The close is deliberate: a farewell that cannot be sent is not a
+        # lost connection, and nothing is said of it.
+        wrapper, made = opened_on(monkeypatch, [])
+
+        def reset(*args):
+            raise ConnectionResetError(104, 'Connection reset by peer')
+        setattr(made[0], fails, reset)
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            wrapper.closePort()
+        assert lines(caplog, logging.DEBUG) == []
+        assert made[0].closed and not wrapper.connected()
+        assert wrapper.console_protocol is None and wrapper.console_name is None
+
+    @pytest.mark.parametrize('during', ['sendall', 'shutdown'])
+    def test_a_shutdown_raised_while_closing_passes_through_and_leaves_no_connection(
+            self, monkeypatch, during):
+        class Terminate(Exception):
+            """weewxd's, which its signal handler raises in driver code."""
+        wrapper, made = opened_on(monkeypatch, [])
+
+        def terminated(*args):
+            raise Terminate()
+        setattr(made[0], during, terminated)
+        with pytest.raises(Terminate):
+            wrapper.closePort()
+        # The close that follows (the engine's own) has nothing to say
+        # goodbye to: it writes nothing.
+        assert made[0].closed and not wrapper.connected()
+        assert wrapper.console_protocol is None
+        delattr(made[0], during)
+        sent = list(made[0].sent)
+        wrapper.closePort()
+        assert made[0].sent == sent
+
     def test_a_connect_that_fails_at_advid_leaves_no_connection_and_the_next_try_connects(
             self, monkeypatch, caplog):
         wrapper, made = opened_on(monkeypatch, [b''], [], [b'\n\r'])

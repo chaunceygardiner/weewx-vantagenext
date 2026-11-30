@@ -735,7 +735,8 @@ class EthernetWrapper(BaseWrapper):
 # The wake-up (wakeup_console).  A newline stops a LOOP batch, and the frames
 # the console had already written come before the two bytes that answer it:
 # one in flight or, when WeeWX leaves the LOOP in the middle of a replay, as
-# many as were asked for less one, 20,895 bytes (50,944 in protocol 2).  The
+# many as were asked for less one, 20,895 bytes (50,944 in protocol 2, 51,740
+# in protocol 5).  The
 # base wake-up empties the input once a try, 4096 bytes, and whether that
 # takes the answer with it is a race, so against many frames it fails or
 # succeeds seconds late.  This
@@ -1074,12 +1075,26 @@ class AdvantageWrapper(EthernetWrapper):
             # Nothing to say goodbye to, and nothing to log.
             self._drop()
             return
-        self._partial = b''
-        self._awaiting = False
-        self.console_protocol = None
-        self.console_name = self.console_version = None
-        self.loop_fields_logged = False
-        super().closePort()
+        # The farewell newline (it cancels a pending LOOP) goes on the socket
+        # itself: through write, one that fails would be logged as a lost
+        # connection, and this one is being closed on purpose.  Only OSError
+        # is caught, so a shutdown raised here passes through; and it leaves
+        # no connection behind it, for the close that follows to say goodbye
+        # to again.
+        import socket
+        try:
+            try:
+                self.socket.sendall(b'\n')
+            except OSError:
+                pass
+            try:
+                self.socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                # A connection the console has reset is not connected
+                # (ENOTCONN).
+                pass
+        finally:
+            self._drop()
 
     def resync(self, why):
         """The driver does not know its place in the stream: close the
@@ -6642,6 +6657,71 @@ class VantageNextService(VantageNext, weewx.engine.StdService):
 #                      Class VantageNextConfigurator
 # ===============================================================================
 
+# The console's preset time zones, by the code EEPROM 0x11 holds (the index of
+# Davis's serial protocol manual, rev 2.6.1, "Setting the time zone"): the
+# names the console's own setup screen shows, with one spelling corrected
+# (Tbilisi, which the manual gives as Tblisi).  weectl device --info prints
+# the name beside the code.
+TIME_ZONES = (
+    "(GMT-12:00) Eniwetok, Kwajalein",
+    "(GMT-11:00) Midway Island, Samoa",
+    "(GMT-10:00) Hawaii",
+    "(GMT-09:00) Alaska",
+    "(GMT-08:00) Pacific Time, Tijuana",
+    "(GMT-07:00) Mountain Time",
+    "(GMT-06:00) Central Time",
+    "(GMT-06:00) Mexico City",
+    "(GMT-06:00) Central America",
+    "(GMT-05:00) Bogota, Lima, Quito",
+    "(GMT-05:00) Eastern Time",
+    "(GMT-04:00) Atlantic Time",
+    "(GMT-04:00) Caracas, La Paz, Santiago",
+    "(GMT-03:30) Newfoundland",
+    "(GMT-03:00) Brasilia",
+    "(GMT-03:00) Buenos Aires, Georgetown, Greenland",
+    "(GMT-02:00) Mid-Atlantic",
+    "(GMT-01:00) Azores, Cape Verde Is.",
+    "(GMT) Greenwich Mean Time, Dublin, Edinburgh, Lisbon, London",
+    "(GMT) Monrovia, Casablanca",
+    "(GMT+01:00) Berlin, Rome, Amsterdam, Bern, Stockholm, Vienna",
+    "(GMT+01:00) Paris, Madrid, Brussels, Copenhagen, W Central Africa",
+    "(GMT+01:00) Prague, Belgrade, Bratislava, Budapest, Ljubljana",
+    "(GMT+02:00) Athens, Helsinki, Istanbul, Minsk, Riga, Tallinn",
+    "(GMT+02:00) Cairo",
+    "(GMT+02:00) Eastern Europe, Bucharest",
+    "(GMT+02:00) Harare, Pretoria",
+    "(GMT+02:00) Israel, Jerusalem",
+    "(GMT+03:00) Baghdad, Kuwait, Nairobi, Riyadh",
+    "(GMT+03:00) Moscow, St. Petersburg, Volgograd",
+    "(GMT+03:30) Tehran",
+    "(GMT+04:00) Abu Dhabi, Muscat, Baku, Tbilisi, Yerevan, Kazan",
+    "(GMT+04:30) Kabul",
+    "(GMT+05:00) Islamabad, Karachi, Ekaterinburg, Tashkent",
+    "(GMT+05:30) Bombay, Calcutta, Madras, New Delhi, Chennai",
+    "(GMT+06:00) Almaty, Dhaka, Colombo, Novosibirsk, Astana",
+    "(GMT+07:00) Bangkok, Jakarta, Hanoi, Krasnoyarsk",
+    "(GMT+08:00) Beijing, Chongqing, Urumqi, Irkutsk, Ulaan Bataar",
+    "(GMT+08:00) Hong Kong, Perth, Singapore, Taipei, Kuala Lumpur",
+    "(GMT+09:00) Tokyo, Osaka, Sapporo, Seoul, Yakutsk",
+    "(GMT+09:30) Adelaide",
+    "(GMT+09:30) Darwin",
+    "(GMT+10:00) Brisbane, Melbourne, Sydney, Canberra",
+    "(GMT+10:00) Hobart, Guam, Port Moresby, Vladivostok",
+    "(GMT+11:00) Magadan, Solomon Is, New Caledonia",
+    "(GMT+12:00) Fiji, Kamchatka, Marshall Is.",
+    "(GMT+12:00) Wellington, Auckland",
+)
+
+
+def time_zone_with_name(code):
+    """A time zone code as weectl device shows it: the code, and beside it
+    the zone's name.  A code the console's table does not have is shown
+    alone."""
+    if 0 <= code < len(TIME_ZONES):
+        return '%d %s' % (code, TIME_ZONES[code])
+    return '%d' % code
+
+
 class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
     """Configures the Davis Vantage weather station."""
 
@@ -6916,6 +6996,7 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
                 dst = 'N/A'
             if gmt_or_zone == 'ZONE_CODE':
                 gmt_offset_str = 'N/A'
+                zone_code = time_zone_with_name(zone_code)
             else:
                 gmt_offset_str = "%+.1f hours" % gmt_offset
                 zone_code = 'N/A'
@@ -7496,7 +7577,7 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
         print("Setting time zone code to %d..." % tz_code)
         station.setTZcode(tz_code)
         new_tz_code = station.getStnInfo()[5]
-        print("Set time zone code to %s" % new_tz_code)
+        print("Set time zone code to %s" % time_zone_with_name(new_tz_code))
 
     @staticmethod
     def set_tz_offset(station, tz_offset):

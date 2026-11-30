@@ -1180,6 +1180,78 @@ class TestWindCupLocation:
             assert 'RECEPTION STATS' not in out.getvalue()
             assert 'OFFSETS:' in out.getvalue()
 
+    @pytest.mark.parametrize('uses, code, zone_row, offset_row', [
+        ('ZONE_CODE', 4, '4 (GMT-08:00) Pacific Time, Tijuana', 'N/A'),
+        ('ZONE_CODE', 0, '0 (GMT-12:00) Eniwetok, Kwajalein', 'N/A'),
+        ('ZONE_CODE', 18, '18 (GMT) Greenwich Mean Time, Dublin, Edinburgh, Lisbon, London',
+         'N/A'),
+        ('ZONE_CODE', 46, '46 (GMT+12:00) Wellington, Auckland', 'N/A'),
+        ('ZONE_CODE', 47, '47', 'N/A'),            # not in the console's table
+        ('ZONE_CODE', 255, '255', 'N/A'),
+        ('GMT_OFFSET', 4, 'N/A', '-8.0 hours'),    # the code is not in use
+    ])
+    def test_info_names_the_time_zone_beside_its_code(self, monkeypatch, uses, code, zone_row,
+                                                      offset_row):
+        station = bare_station(archive_interval_=300, altitude=11,
+                               altitude_vt=weewx.units.ValueTuple(11, 'foot', 'group_altitude'),
+                               altitude_unit='foot', rain_bucket_size='0.01 inches',
+                               rain_year_start=10, barometer_unit='inHg',
+                               temperature_unit='degree_F', rain_unit='inch',
+                               wind_unit='mile_per_hour')
+        station.port = ScriptedWrapper(NO_ANSWER * 3)
+
+        def unavailable(*args):
+            raise weewx.WeeWxIOError('no answer')
+        for name in ('getDayJump', 'getStnTransmitters', 'getRX', 'getBarData',
+                     'getConsoleTime', 'getStnCalibration'):
+            monkeypatch.setattr(station, name, unavailable)
+        monkeypatch.setattr(station, 'getStnInfo', lambda: (
+            37.4, -122.1, 'AUTO', 'N/A', uses, code, -8.0, 'LAST'))
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert ('      Time zone code:               %s\n'
+                '      GMT offset:                   %s\n' % (zone_row, offset_row)
+                ) in out.getvalue()
+
+    def test_the_time_zone_table_is_the_consoles(self):
+        # 47 presets, in the console's order: west to east, each named with
+        # its offset as the console's setup screen shows it.
+        zones = vantagenext.TIME_ZONES
+        assert len(zones) == 47
+        offsets = []
+        for name in zones:
+            found = re.fullmatch(r'\(GMT(?:([+-])(\d\d):(\d\d))?\) \S.*', name)
+            assert found, name
+            sign, hours, minutes = found.groups()
+            offsets.append(0 if sign is None
+                           else (1 if sign == '+' else -1) * (int(hours) * 60 + int(minutes)))
+        assert offsets == sorted(offsets)
+        assert offsets[0] == -720 and offsets[-1] == 720 and offsets[13] == -210
+        # Zones that share an offset are told apart only by their names:
+        # each begins as the console's does, so two swapped fail here.
+        begins = {6: 'Central Time', 7: 'Mexico City', 8: 'Central America',
+                  9: 'Bogota', 10: 'Eastern Time', 11: 'Atlantic Time', 12: 'Caracas',
+                  14: 'Brasilia', 15: 'Buenos Aires', 18: 'Greenwich Mean Time',
+                  19: 'Monrovia', 20: 'Berlin', 21: 'Paris', 22: 'Prague', 23: 'Athens',
+                  24: 'Cairo', 25: 'Eastern Europe', 26: 'Harare', 27: 'Israel',
+                  28: 'Baghdad', 29: 'Moscow', 37: 'Beijing', 38: 'Hong Kong',
+                  40: 'Adelaide', 41: 'Darwin', 42: 'Brisbane', 43: 'Hobart', 45: 'Fiji',
+                  46: 'Wellington'}
+        shared = {code for code in range(47)
+                  if offsets.count(offsets[code]) > 1}
+        assert shared == set(begins)
+        for code, name in begins.items():
+            assert zones[code].split(') ', 1)[1].startswith(name), code
+
+    def test_set_tz_code_names_the_zone_it_set(self, monkeypatch, capsys):
+        station = bare_station()
+        station.port = ScriptedWrapper([ACK, ACK, ACK, ACK])
+        monkeypatch.setattr(station, 'getStnInfo', lambda: (
+            37.4, -122.1, 'AUTO', 'N/A', 'ZONE_CODE', 10, -5.0, 'LAST'))
+        VantageNextConfigurator.set_tz_code(station, 10)
+        assert capsys.readouterr().out.endswith(
+            'Set time zone code to 10 (GMT-05:00) Eastern Time\n')
+
     @pytest.mark.parametrize('coarse, said', [(False, False), (True, True)])
     def test_info_says_when_the_clock_is_steered_from_whole_second_readings(self, monkeypatch,
                                                                             tmp_path, coarse, said):

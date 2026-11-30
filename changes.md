@@ -39,6 +39,9 @@
   `weectl station reconfigure` offers `advantage` among the connection types
   and asks for the console's host.  `type = ethernet` works with an advantage console as before, as with any
   Davis console.
+- weectl device --info names the console's time zone beside its code:
+  `Time zone code: 4 (GMT-08:00) Pacific Time, Tijuana`, and --set-tz-code
+  names the zone it set.
 - weectl device --info shows an extra humidity sensor's offset as a
   percentage (`+0 %`), as it does the inside and outside humidity offsets; it
   was labeled `F`.  It no longer prints `Querying...` before the report, and
