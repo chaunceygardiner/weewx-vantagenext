@@ -127,8 +127,16 @@ its own data and keeps its own clock:
 - **`--set-time`** sets nothing.  It prints how the console's clock reads against this
   computer's, and whether the console reports its clock synchronized.  See
   [An advantage console](clock.md#an-advantage-console).
-- **`--info`** shows the console's time as the console reports it, and one line in place of
-  the clock report: the console keeps its own clock.
+- **`--info`** is headed `Advantage console settings:` and begins with who the console says
+  it is (its name, its version and its protocol number) and, in one line, the Davis
+  console it answers the Davis commands as.  A console that says a later protocol than the
+  driver's is spoken to in the driver's, and the row says both:
+  `6 (this driver speaks 5 to it)`.  In place of the clock report it shows the
+  console's time, whether the console reports its clock synchronized, and the difference
+  from this computer's clock
+  ([An advantage console](clock.md#an-advantage-console)); `CONSOLE SETTINGS` has no
+  `Onboard time` row, the time being there.  The other sections are the same as for a
+  Davis console.
 - **`--dump`** asks for every archive record the console has with each record's own time,
   so the repeated hour of a fall back is stored as the two hours it was.  An advantage
   console can hold years of records, far more than a Davis console's 2,560.  From one that

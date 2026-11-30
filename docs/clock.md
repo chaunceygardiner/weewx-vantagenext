@@ -566,8 +566,19 @@ says that in place of the difference: `Clock: not set.  An advantage console kee
 clock, and it did not answer when asked the time.`
 
 `weectl device --set-time` prints that sentence and sets nothing.  `weectl device --info`
-shows the console's time and, in place of the clock report [below](#what-weectl-device---info-shows),
-one line: `CONSOLE CLOCK: kept by the console itself (an advantage console); read with ADVTIME.`
+shows, in place of the clock report [below](#what-weectl-device---info-shows), the console's
+time, whether the console reports its clock synchronized, and how its clock reads against
+this computer's (a positive figure is a console that is ahead):
+
+```
+    CONSOLE CLOCK: kept by the console itself (an advantage console).
+      Time (ADVTIME):               2026-11-29 15:35:14
+      Synchronized:                 yes
+      Against this host:            +0.01 s (positive is fast)
+```
+
+`Synchronized` reads `NO` when the console reports that it is not, and the time reads
+`<Unavailable>`, with no other line, if the console does not answer when asked.
 
 A `clock.json` left by the Davis console the station used before is neither read nor
 changed.

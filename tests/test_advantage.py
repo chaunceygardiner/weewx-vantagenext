@@ -2033,16 +2033,11 @@ class TestWeectlDevice:
         assert 'outTemp: 71.2,' in capsys.readouterr().out
         assert station.protocol._last_stamp is None
 
-    def test_info_reads_the_time_with_advtime_and_says_the_console_keeps_its_own_clock(
-            self, tmp_path):
-        # Every other question --info asks goes unanswered here (each is
-        # caught and shown as unavailable): what matters is which were asked.
-        path = tmp_path / 'clock.json'
-        vantagenext.ClockState(3.25, self.T).save(str(path))
-        before = path.read_bytes()
+    def info_station(self, port):
         station = self.station([])
-        station.port = _InfoConsole(self.T + 2.0)
+        station.port = port
         station.max_tries = 1
+        station.hardware_type, station.model_type = 16, 2
         station.archive_interval_ = 300
         station.altitude_vt = weewx.units.ValueTuple(11, 'foot', 'group_altitude')
         for name in ('altitude', 'barometer', 'temperature', 'rain', 'wind'):
@@ -2050,34 +2045,167 @@ class TestWeectlDevice:
                                               'temperature': 'degree_F', 'rain': 'inch',
                                               'wind': 'mile_per_hour'}[name])
         station.rain_bucket_size, station.rain_year_start = '0.01 inches', 10
+        return station
+
+    @pytest.mark.parametrize('synchronized, said', [(True, 'yes'), (False, 'NO')])
+    def test_info_reads_the_time_with_advtime_and_says_the_console_keeps_its_own_clock(
+            self, tmp_path, synchronized, said):
+        # Every other question --info asks goes unanswered here (each is
+        # caught and shown as unavailable): what matters is which were asked.
+        path = tmp_path / 'clock.json'
+        vantagenext.ClockState(3.25, self.T).save(str(path))
+        before = path.read_bytes()
+        station = self.info_station(_InfoConsole(self.T + 2.25, synchronized))
         out = io.StringIO()
         VantageNextConfigurator.show_info(station, dest=out, clock_path=str(path))
         shown = out.getvalue()
-        onboard = datetime.datetime.fromtimestamp(int(self.T + 2.0))
-        assert '      Onboard time:                 %s\n' % onboard in shown
-        assert ('    CONSOLE CLOCK: kept by the console itself (an advantage console); read '
-                'with ADVTIME.\n\n') in shown
+        onboard = datetime.datetime.fromtimestamp(int(self.T + 2.25))
+        # The time is in the clock's section, and nowhere else.
+        assert 'Onboard time' not in shown
+        assert ('      Rain year start:              10\n\n'
+                '    CONSOLE DISPLAY UNITS:\n') in shown
+        assert ('    CONSOLE CLOCK: kept by the console itself (an advantage console).\n'
+                '      Time (ADVTIME):               %s\n'
+                '      Synchronized:                 %s\n'
+                '      Against this host:            +2.25 s (positive is fast)\n\n'
+                % (onboard, said)) in shown
         assert 'Midnight jump' not in shown and 'clock state' not in shown
         asked = station.port.asked
         assert b'ADVTIME\n' in asked
         assert b'GETTIME\n' not in asked and not any(b'EEBRD 2E' in line for line in asked)
         assert path.read_bytes() == before
 
+    def test_info_says_who_the_console_is_in_place_of_the_davis_heading(self):
+        # The firmware questions go unanswered here: the Davis identity the
+        # console answers as is shown with what there is of it.
+        station = self.info_station(_InfoConsole(self.T))
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert out.getvalue().startswith(
+            'Advantage console settings:\n\n'
+            '    CONSOLE:\n'
+            '      Name:                         console1\n'
+            '      Version:                      0.9\n'
+            '      Protocol:                     5\n'
+            '      Answers Davis commands as:    Vantage Pro2, firmware <Unavailable> '
+            '(<Unavailable>)\n\n'
+            '    CONSOLE SETTINGS:\n')
+        assert 'Davis Vantage EEPROM settings' not in out.getvalue()
+        assert 'CONSOLE TYPE' not in out.getvalue()
+        assert 'CONSOLE FIRMWARE' not in out.getvalue()
+
+    def test_info_with_no_connection_says_the_identity_is_unavailable(self):
+        console = _InfoConsole(self.T)
+        console.console_name = console.console_version = console.console_protocol = None
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(self.info_station(console), dest=out)
+        assert ('      Name:                         <Unavailable>\n'
+                '      Version:                      <Unavailable>\n'
+                '      Protocol:                     <Unavailable>\n') in out.getvalue()
+
+    def test_info_shows_the_identity_the_console_gave_though_the_connection_is_lost_since(
+            self):
+        # The first question asked gives up on its reply and the connection
+        # cannot be opened again: the console had said who it is.
+        console = _InfoConsole(self.T)
+        station = self.info_station(console)
+
+        def lost():
+            console.console_name = console.console_version = None
+            console.console_protocol = None
+            raise weewx.WeeWxIOError('no answer')
+        station.getFirmwareDate = lost
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert ('      Name:                         console1\n'
+                '      Version:                      0.9\n'
+                '      Protocol:                     5\n') in out.getvalue()
+
+    @pytest.mark.parametrize('before', [(None, None, None), ('console1', '0.9', 5)])
+    def test_info_shows_the_identity_of_the_connection_its_questions_were_asked_on(
+            self, before):
+        # No connection when --info starts, or one to a console that is then
+        # restarted as a later build: the first question opens a new
+        # connection, and the head is that connection's.
+        console = _InfoConsole(self.T)
+        console.console_name, console.console_version, console.console_protocol = before
+        station = self.info_station(console)
+
+        def reopened():
+            console.console_name, console.console_version = 'console1', '1.0'
+            console.console_protocol = 6
+            raise weewx.WeeWxIOError('no answer')
+        station.getFirmwareDate = reopened
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert ('      Name:                         console1\n'
+                '      Version:                      1.0\n'
+                '      Protocol:                     6 (this driver speaks 5 to it)\n'
+                ) in out.getvalue()
+
+    def test_the_highest_protocol_is_the_newest_the_connection_asks_in(self):
+        # ADVANTAGE_PROTOCOL_HIGHEST is what --info says the driver speaks:
+        # held to the forms the connection chooses, so that a protocol added
+        # without moving it fails here.
+        highest = vantagenext.ADVANTAGE_PROTOCOL_HIGHEST
+        newest = max(int(name.rsplit('_', 1)[1]) for name in vars(vantagenext.AdvantageWrapper)
+                     if name.startswith('wants_protocol_'))
+        assert newest == highest
+        assert (ScriptedAdvantage(console_protocol=highest + 1).frame_size()
+                == ScriptedAdvantage(console_protocol=highest).frame_size())
+
+    @pytest.mark.parametrize('says, row', [
+        (1, '1'), (5, '5'), (6, '6 (this driver speaks 5 to it)')])
+    def test_info_says_which_protocol_is_spoken_to_a_console_that_says_a_later_one(
+            self, says, row):
+        console = _InfoConsole(self.T)
+        console.console_protocol = says
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(self.info_station(console), dest=out)
+        assert '      Protocol:                     %s\n' % row in out.getvalue()
+        # The row's number is the one the connection is asked in.
+        assert console.wants_protocol_5() == (says >= 5)
+
+    def test_a_difference_that_rounds_to_nothing_has_no_minus_sign(self):
+        station = self.info_station(_InfoConsole(self.T - 0.004))
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert ('      Against this host:            +0.00 s (positive is fast)\n'
+                in out.getvalue())
+        # And --set-time's sentence, which is the line logged.
+        assert 'it reads +0.00 s against this host' in station.setTime()
+
+    def test_info_says_so_when_the_console_does_not_give_the_time(self):
+        console = _InfoConsole(None)
+        station = self.info_station(console)
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        shown = out.getvalue()
+        assert b'ADVTIME\n' in console.asked
+        assert ('    CONSOLE CLOCK: kept by the console itself (an advantage console).\n'
+                '      Time (ADVTIME):               <Unavailable>\n\n') in shown
+        assert 'Synchronized' not in shown and 'Against this host' not in shown
+        assert 'OFFSETS:' in shown   # and the report went on
+
 
 class _InfoConsole(ScriptedAdvantage):
-    """Answers the wake-up and ADVTIME; every other command gets silence."""
+    """Answers the wake-up and ADVTIME (with silence for a time of None);
+    every other command gets silence."""
 
-    def __init__(self, console_time):
-        super().__init__()
+    console_name, console_version = 'console1', '0.9'
+
+    def __init__(self, console_time, synchronized=True):
+        super().__init__(console_protocol=5)
         self.console_time = console_time
+        self.synchronized = synchronized
         self.asked = []
 
     def write(self, data):
         self.asked.append(data)
         if data == b'\n':
             self.reads = [WAKE]
-        elif data == b'ADVTIME\n':
-            self.reads = advtime_reads(self.console_time)
+        elif data == b'ADVTIME\n' and self.console_time is not None:
+            self.reads = advtime_reads(self.console_time, self.synchronized)
         else:
             self.reads = [TIMED_OUT]
 
@@ -2246,7 +2374,7 @@ class TestProtocol:
                     for name, member in vars(kind).items()
                     if not name.startswith('_') and inspect.isfunction(member)}
         assert methods(DavisProtocol) == methods(AdvantageProtocol)
-        assert len(methods(DavisProtocol)) == 13
+        assert len(methods(DavisProtocol)) == 15
         assert DavisProtocol.keeps_console_clock is True
         assert AdvantageProtocol.keeps_console_clock is False
 
@@ -2475,6 +2603,7 @@ class TestTheConnectionsProtocol:
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % protocol, b'\n\r', ACK, sent])
         wrapper.openPort()
         assert wrapper.console_protocol == protocol and wrapper.wants_protocol_2() == two
+        assert (wrapper.console_name, wrapper.console_version) == ('console1', '0.9')
         assert wrapper.wants_protocol_5() == five
         assert wrapper.frame_size() == len(sent)
         station = bare_station(port=wrapper, loop_request=3)
@@ -2532,6 +2661,7 @@ class TestTheConnectionsProtocol:
         with pytest.raises(weewx.WeeWxIOError):
             wrapper.read(2)
         assert wrapper.console_protocol is None and not wrapper.wants_protocol_2()
+        assert wrapper.console_name is None and wrapper.console_version is None
         assert not wrapper.wants_protocol_3() and not wrapper.wants_protocol_4()
         assert not wrapper.wants_protocol_5()
         assert wrapper.frame_size() == 105
@@ -2540,6 +2670,7 @@ class TestTheConnectionsProtocol:
         wrapper.openPort()
         wrapper.closePort()
         assert wrapper.console_protocol is None and not wrapper.wants_protocol_2()
+        assert wrapper.console_name is None and wrapper.console_version is None
         # Closed, after it said that a frame's finer fields were not used.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 5])
         wrapper.openPort()

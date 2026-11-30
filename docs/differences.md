@@ -57,7 +57,7 @@ decoding table below, the hardware catch-up, the units, the observation names.
 | **`--set-transmitter-type`** | Accepts an extra temperature or humidity id of 8, a channel whose data can never surface. | Rejects it (2.2). |
 | **`--set-tz-code=0`** | Silently ignored. | Works (2.0). |
 | **`--set-time`** | Sets the console to the computer's time. | Steps it to the center of its daily drift, and says what it did (3.0).  On a console being steered it also puts back the jump that only cancels the drift (3.3). |
-| **`--info`** | The console's settings. | Those, and the console's midnight jump and what the driver has learned about its clock (3.0); a WeatherLinkIP's as steered from whole-second readings (3.3). |
+| **`--info`** | The console's settings. | Those, and the console's midnight jump and what the driver has learned about its clock (3.0); a WeatherLinkIP's as steered from whole-second readings (3.3); for an advantage console, who the console says it is, its time, whether it reports its clock synchronized and the difference from this computer's clock (3.5).  An extra humidity sensor's offset is shown as a percentage, where the built-in driver labels it `F` (3.5). |
 
 ## Options
 

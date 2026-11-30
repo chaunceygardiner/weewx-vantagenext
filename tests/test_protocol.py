@@ -1113,6 +1113,73 @@ class TestWindCupLocation:
         assert re.search(r'Wind cup type: +<Unavailable>', out.getvalue())
         assert 'OFFSETS:' in out.getvalue()   # and the report went on
 
+    def test_info_shows_humidity_offsets_as_percentages_and_only_the_report(self, monkeypatch,
+                                                                            capsys):
+        station = bare_station(archive_interval_=300, altitude=11,
+                               altitude_vt=weewx.units.ValueTuple(11, 'foot', 'group_altitude'),
+                               altitude_unit='foot', rain_bucket_size='0.01 inches',
+                               rain_year_start=10, barometer_unit='inHg',
+                               temperature_unit='degree_F', rain_unit='inch',
+                               wind_unit='mile_per_hour')
+        station.port = ScriptedWrapper(NO_ANSWER * 3)
+
+        def unavailable(*args):
+            raise weewx.WeeWxIOError('no answer')
+        for name in ('getStnInfo', 'getDayJump', 'getRX', 'getBarData', 'getConsoleTime'):
+            monkeypatch.setattr(station, name, unavailable)
+        transmitters = [dict(transmitter_type='none', retransmit='N', repeater=None,
+                             listen='inactive') for unused in range(8)]
+        transmitters[2] = dict(transmitter_type='temp_hum', retransmit='N', repeater=None,
+                               listen='active', temp=1, hum=1)
+        monkeypatch.setattr(station, 'getStnTransmitters', lambda: transmitters)
+        monkeypatch.setattr(station, 'getStnCalibration', lambda: dict(
+            wind=0, inTemp=0.0, inHumid=1, outTemp=0.0, outHumid=-3, extraTemp1=-0.5,
+            extraHumid1=-2))
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert ('      Inside Humidity:              +1 %\n'
+                '      Outside Temperature:          +0.0 F\n'
+                '      Outside Humidity:             -3 %\n'
+                '      Extra Temperature 1:          -0.5 F\n'
+                '      Extra Humidity 1:             -2 %\n') in out.getvalue()
+        # The report is all that is printed, and all of it goes where it was
+        # sent: no line of progress on the standard output.
+        assert out.getvalue().startswith('Davis Vantage EEPROM settings:\n')
+        assert capsys.readouterr().out == ''
+
+    @pytest.mark.parametrize('error, raised', [
+        (weewx.WeeWxIOError('no answer'), False), (KeyboardInterrupt(), True),
+        (TypeError('not five figures'), True)])
+    def test_info_leaves_out_the_reception_only_when_the_console_does_not_answer(
+            self, monkeypatch, error, raised):
+        # An I/O error leaves the section out and the report goes on.  Nothing
+        # else is caught: an interrupt stops the report, and a fault shows.
+        station = bare_station(archive_interval_=300, altitude=11,
+                               altitude_vt=weewx.units.ValueTuple(11, 'foot', 'group_altitude'),
+                               altitude_unit='foot', rain_bucket_size='0.01 inches',
+                               rain_year_start=10, barometer_unit='inHg',
+                               temperature_unit='degree_F', rain_unit='inch',
+                               wind_unit='mile_per_hour')
+        station.port = ScriptedWrapper(NO_ANSWER * 3)
+
+        def unavailable(*args):
+            raise weewx.WeeWxIOError('no answer')
+
+        def reception():
+            raise error
+        for name in ('getStnInfo', 'getDayJump', 'getStnTransmitters', 'getBarData',
+                     'getConsoleTime', 'getStnCalibration'):
+            monkeypatch.setattr(station, name, unavailable)
+        monkeypatch.setattr(station, 'getRX', reception)
+        out = io.StringIO()
+        if raised:
+            with pytest.raises(type(error)):
+                VantageNextConfigurator.show_info(station, dest=out)
+        else:
+            VantageNextConfigurator.show_info(station, dest=out)
+            assert 'RECEPTION STATS' not in out.getvalue()
+            assert 'OFFSETS:' in out.getvalue()
+
     @pytest.mark.parametrize('coarse, said', [(False, False), (True, True)])
     def test_info_says_when_the_clock_is_steered_from_whole_second_readings(self, monkeypatch,
                                                                             tmp_path, coarse, said):

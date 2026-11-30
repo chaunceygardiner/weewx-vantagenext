@@ -231,11 +231,16 @@ It reads no `weewx.conf`, so the driver's defaults apply to everything else, and
 lines go to the system log under the name `vantagenext`.
 
 `weectl device --info` and `weectl device --current` are the other two read-only looks at
-the console, and they also need WeeWX stopped.  `--info` includes the console's midnight
-jump and what the driver has learned about its clock.
+the console, and they also need WeeWX stopped, except with an advantage console, which
+serves each connection independently.  `--info` includes the console's midnight
+jump and what the driver has learned about its clock; for an advantage console it shows
+who the console says it is, its time, whether it reports its clock synchronized and the
+difference from this computer's clock.
 
 ## Reporting a problem
 
 Open an [issue](https://github.com/chaunceygardiner/weewx-vantagenext/issues) with the
 driver's startup lines from the log, the lines around the trouble, the console model and
-firmware date (`weectl device --info` prints both), and how the console is connected.
+firmware date (`weectl device --info` prints both), and how the console is connected.  With
+an advantage console, give the `CONSOLE:` rows at the head of that report instead: its name,
+version and protocol number.

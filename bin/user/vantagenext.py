@@ -815,6 +815,10 @@ class EthernetWrapper(BaseWrapper):
 #                        drain included, and the download's request and its
 #                        records' size (wants_protocol_5, wants_protocol_4
 #                        and wants_protocol_3 with wants_protocol_2).
+#   console_name,        the name and the version the console said with that
+#   console_version      number: set and made None with console_protocol, in
+#                        the same places.  Only weectl device --info reads
+#                        them (AdvantageProtocol.identity).
 #   loop_fields_logged   whether this connection has said that a protocol 5
 #                        frame's radiation and UV were not used.  False when
 #                        the port is made and with no connection (_drop, which
@@ -894,6 +898,8 @@ ADVANTAGE_PROTOCOL_2 = 2
 ADVANTAGE_PROTOCOL_3 = 3
 ADVANTAGE_PROTOCOL_4 = 4
 ADVANTAGE_PROTOCOL_5 = 5
+# The highest this driver speaks: a console that says more is spoken to in it.
+ADVANTAGE_PROTOCOL_HIGHEST = ADVANTAGE_PROTOCOL_5
 # Each station's reception in a protocol 4 record, by its transmitter ID: a
 # percentage, as WeeWX's own rxCheckPercent is.  Registered when this module
 # is imported, which weewxd does and "weectl report run" does not.
@@ -926,8 +932,10 @@ class AdvantageWrapper(EthernetWrapper):
     _connect_logged_at = None
     loop_fields_logged = False
     # The protocol number the console said when this connection was opened;
-    # None with no connection.
+    # None with no connection.  Its name and version likewise.
     console_protocol = None
+    console_name = None
+    console_version = None
 
     NO_CONNECTION = "no connection to the console"
 
@@ -982,6 +990,7 @@ class AdvantageWrapper(EthernetWrapper):
         self._partial = b''
         self._awaiting = False
         self.console_protocol = None
+        self.console_name = self.console_version = None
         self.loop_fields_logged = False
         if self.socket is not None:
             try:
@@ -1068,6 +1077,7 @@ class AdvantageWrapper(EthernetWrapper):
         self._partial = b''
         self._awaiting = False
         self.console_protocol = None
+        self.console_name = self.console_version = None
         self.loop_fields_logged = False
         super().closePort()
 
@@ -1152,6 +1162,7 @@ class AdvantageWrapper(EthernetWrapper):
             raise
         self._connect_logged_at = None
         self.console_protocol = protocol
+        self.console_name, self.console_version = name, version
         log.info("Advantage console %s: version %s, protocol %d.", name, version, protocol)
         if self.wants_protocol_2() and self.loop_request_set:
             log.info('%-19s: not used for the LOOP packets weewxd reads from this console '
@@ -3022,9 +3033,12 @@ class VantageNext(weewx.drivers.AbstractDevice):
     #     TestClock.test_set_time_sets_nothing_and_says_by_how_much_the_two_disagree
     #     TestClock.test_set_time_when_the_console_does_not_answer_says_so_and_raises_nothing
     #     TestAdvantage.test_a_clock_check_past_max_drift_sets_nothing_and_warns
-    #   weectl device --info        the time from ADVTIME; says the console
-    #                               keeps its own clock.
+    #   weectl device --info        says the console keeps its own clock; the
+    #                               time from ADVTIME, whether the console
+    #                               reports it synchronized, and how it
+    #                               reads against this host.
     #     TestWeectlDevice.test_info_reads_the_time_with_advtime_and_says_the_console_keeps_its_own_clock
+    #     TestWeectlDevice.test_info_says_so_when_the_console_does_not_give_the_time
     #   weectl device --set-time    says nothing was set, and why.
     #     TestWeectlDevice.test_set_time_prints_the_sentence_and_nothing_more
     #   a clock.json from before    neither read nor written, at a check or
@@ -5947,9 +5961,29 @@ class DavisProtocol:
     def warn_if_clock_check_too_long(self):
         return self.station._warn_if_clock_check_too_long()
 
-    def onboard_time(self):
-        """The console's time, for weectl device --info."""
-        return self.station.getConsoleTime()
+    def identity(self):
+        """Nothing to take before weectl device --info asks its questions."""
+        return None
+
+    def show_identity(self, dest, first, firmware_date, firmware_version):
+        """The head of weectl device --info."""
+        print("""Davis Vantage EEPROM settings:
+
+    CONSOLE TYPE:                   %s
+
+    CONSOLE FIRMWARE:
+      Date:                         %s
+      Version:                      %s
+""" % (self.station.hardware_name, firmware_date, firmware_version), file=dest)
+
+    def onboard_time_row(self):
+        """The console's time, as a row of CONSOLE SETTINGS in weectl device
+        --info."""
+        try:
+            console_time = self.station.getConsoleTime()
+        except weewx.WeeWxIOError:
+            console_time = '<Unavailable>'
+        return "      Onboard time:                 %s\n" % console_time
 
     def show_clock(self, dest, clock_path):
         VantageNextConfigurator._show_clock(self.station, dest, clock_path)
@@ -6418,8 +6452,16 @@ class AdvantageProtocol:
             return self.NOT_SET_NO_ANSWER
         # The sentence returned is the line logged.
         reports = 'synchronized' if synchronized else 'NOT synchronized'
+        error = self._hundredths(error)
         log.warning(self.NOT_SET, error, reports)
         return self.NOT_SET % (error, reports)
+
+    @staticmethod
+    def _hundredths(seconds):
+        """A difference of clocks as it is printed with %+.2f: rounded first,
+        and 0.0 added, so that one under 0.005 s either way reads +0.00,
+        never -0.00."""
+        return round(seconds, 2) + 0.0
 
     # What setTime says, and logs, for an advantage console.
     NOT_SET = ("Clock: not set.  An advantage console keeps its own clock; it reads %+.2f s "
@@ -6442,15 +6484,60 @@ class AdvantageProtocol:
         """Nothing is steered, whatever clock_check is: nothing to warn of."""
         return False
 
-    def onboard_time(self):
-        """The console's time, for weectl device --info."""
-        error, unused_synchronized = self._ask_time()
-        return datetime.datetime.fromtimestamp(int(self._now() + error))
+    def identity(self):
+        """What the console said when this connection was opened: its name,
+        its version and its protocol number, all None with no connection."""
+        port = self.port
+        return port.console_name, port.console_version, port.console_protocol
+
+    def show_identity(self, dest, first, firmware_date, firmware_version):
+        """The head of weectl device --info: who the console said it is, and
+        the Davis console it answers the Davis commands as.  A console that
+        says a later protocol than the driver's highest is spoken to in the
+        driver's, and the row says both.
+
+        The identity shown is the connection's as it stands when the head
+        is printed (a question asked before it that gives up on its reply
+        replaces the connection, and a wake-up opens one where there is
+        none).  With no connection by then, it is what the console had said
+        before anything was asked (first)."""
+        identity = self.identity()
+        if all(value is None for value in identity):
+            identity = first
+        said = ['<Unavailable>' if value is None else value for value in identity]
+        if identity[2] is not None and identity[2] > ADVANTAGE_PROTOCOL_HIGHEST:
+            said[2] = '%d (this driver speaks %d to it)' % (identity[2],
+                                                            ADVANTAGE_PROTOCOL_HIGHEST)
+        print("""Advantage console settings:
+
+    CONSOLE:
+      Name:                         %s
+      Version:                      %s
+      Protocol:                     %s
+      Answers Davis commands as:    %s, firmware %s (%s)
+""" % (said[0], said[1], said[2],
+       self.station.hardware_name, firmware_version, firmware_date), file=dest)
+
+    def onboard_time_row(self):
+        """No row in CONSOLE SETTINGS: the time is in CONSOLE CLOCK."""
+        return ''
 
     def show_clock(self, dest, clock_path):
-        # Nothing of the console's is steered, and no state is kept.
-        print("    CONSOLE CLOCK: kept by the console itself (an advantage console); "
-              "read with ADVTIME.", file=dest)
+        # Nothing of the console's is steered, and no state is kept: the
+        # time it gives, and what it says of its clock.
+        print("    CONSOLE CLOCK: kept by the console itself (an advantage console).",
+              file=dest)
+        try:
+            error, synchronized = self._ask_time()
+        except weewx.WeeWxIOError:
+            print("      Time (ADVTIME):               <Unavailable>", file=dest)
+            return
+        print("      Time (ADVTIME):               %s"
+              % datetime.datetime.fromtimestamp(int(self._now() + error)), file=dest)
+        print("      Synchronized:                 %s" % ('yes' if synchronized else 'NO'),
+              file=dest)
+        print("      Against this host:            %+.2f s (positive is fast)"
+              % self._hundredths(error), file=dest)
 
     def weectl_set_time(self):
         # Nothing is set on an advantage console, and no GETTIME is sent
@@ -6784,7 +6871,7 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
         """Query the configuration of the Vantage, printing out status
         information"""
 
-        print("Querying...")
+        identity = station.protocol.identity()
         try:
             _firmware_date = station.getFirmwareDate().decode('ascii')
         except weewx.WeeWxIOError:
@@ -6794,42 +6881,31 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
         except weewx.WeeWxIOError:
             _firmware_version = '<Unavailable>'
 
-        try:
-            console_time = station.protocol.onboard_time()
-        except weewx.WeeWxIOError:
-            console_time = '<Unavailable>'
+        time_row = station.protocol.onboard_time_row()
         altitude_converted = weewx.units.convert(station.altitude_vt, station.altitude_unit)[0]
         try:
             wind_cup_size = station.wind_cup_size
         except weewx.WeeWxIOError:
             wind_cup_size = '<Unavailable>'
 
-        print("""Davis Vantage EEPROM settings:
-
-    CONSOLE TYPE:                   %s
-
-    CONSOLE FIRMWARE:
-      Date:                         %s
-      Version:                      %s
-
-    CONSOLE SETTINGS:
+        station.protocol.show_identity(dest, identity, _firmware_date,
+                                       _firmware_version)
+        print("""    CONSOLE SETTINGS:
       Archive interval:             %d (seconds)
       Altitude:                     %d (%s)
       Wind cup type:                %s
       Rain bucket type:             %s
       Rain year start:              %d
-      Onboard time:                 %s
-
+%s
     CONSOLE DISPLAY UNITS:
       Barometer:                    %s
       Temperature:                  %s
       Rain:                         %s
       Wind:                         %s
-      """ % (station.hardware_name, _firmware_date, _firmware_version,
-             station.archive_interval,
+      """ % (station.archive_interval,
              altitude_converted, station.altitude_unit,
              wind_cup_size, station.rain_bucket_size,
-             station.rain_year_start, console_time,
+             station.rain_year_start, time_row,
              station.barometer_unit, station.temperature_unit,
              station.rain_unit, station.wind_unit), file=dest)
 
@@ -6902,7 +6978,7 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
       Longest good stretch:         %d
       Number of CRC errors:         %d
       """ % _rx_list, file=dest)
-        except:
+        except weewx.WeeWxIOError:
             pass
 
         # Add barometer calibration data if we can.
@@ -6954,7 +7030,7 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
                     t_type = transmitter_list[t_id]["transmitter_type"]
                     if t_type in ['hum', 'temp_hum'] and \
                             extraHumid == transmitter_list[t_id]["hum"]:
-                        print("      Extra Humidity %d:             %+.1f F"
+                        print("      Extra Humidity %d:             %+.0f %%"
                               % (extraHumid, calibration_dict["extraHumid%d" % extraHumid]),
                               file=dest)
             for t_id in range(0, 8):

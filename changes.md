@@ -32,11 +32,19 @@
   console or a WeatherLinkIP stops with a line that says so.  A console that
   speaks a later advantage protocol than the driver is spoken to in the
   driver's own, which it still serves; an earlier one is refused.  `weectl
-  device --set-time` sets nothing and says how the two clocks compare, `--info` shows
-  the console's own time, and `--dump` takes every record with its own time.
+  device --set-time` sets nothing and says how the two clocks compare, `--info` says who
+  the console is (its name, its version and its protocol number) and shows
+  its own time, whether it reports its clock synchronized and the difference
+  from this computer's clock, and `--dump` takes every record with its own time.
   `weectl station reconfigure` offers `advantage` among the connection types
   and asks for the console's host.  `type = ethernet` works with an advantage console as before, as with any
   Davis console.
+- weectl device --info shows an extra humidity sensor's offset as a
+  percentage (`+0 %`), as it does the inside and outside humidity offsets; it
+  was labeled `F`.  It no longer prints `Querying...` before the report, and
+  it leaves out the reception statistics only when the console does not
+  answer for them, or answers with something that is not its five figures:
+  any other error there was hidden, and Ctrl-C ignored.
 - From an advantage console that speaks protocol 5 or later, solar radiation
   and UV come finer than a Davis console gives them: radiation in tenths of a
   W/m² and UV in hundredths of an index, in every LOOP packet (`radiation`,
