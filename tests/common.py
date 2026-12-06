@@ -220,6 +220,16 @@ def make_frame_5(loop1, loop2, block, radiation, uv, epoch):
                     + struct.pack('<I', epoch))
 
 
+def make_frame_7(loop1, loop2, block, radiation, uv, ups, epoch):
+    """A protocol 7 LOOP frame: protocol 5's first 254 bytes, the UPS block
+    (voltage in hundredths of a volt, runtime in tenths of a minute, charge
+    in tenths of a percent, 1 or 0 for on battery, each 2 bytes, signed, low
+    byte first), the epoch, and the CRC of all of it."""
+    assert len(loop1) == 99 and len(loop2) == 99 and len(block) == 52 and len(ups) == 4
+    return with_crc(loop1 + loop2 + block + struct.pack('<hh', radiation, uv)
+                    + struct.pack('<hhhh', *ups) + struct.pack('<I', epoch))
+
+
 def make_record_2(record, block, epoch):
     """A protocol 2 archive record: the rev B record, the 24-byte block, the
     epoch."""
@@ -358,7 +368,9 @@ class ScriptedAdvantage(ScriptedWrapper):
     wants_protocol_3 = vantagenext.AdvantageWrapper.wants_protocol_3
     wants_protocol_4 = vantagenext.AdvantageWrapper.wants_protocol_4
     wants_protocol_5 = vantagenext.AdvantageWrapper.wants_protocol_5
+    wants_protocol_7 = vantagenext.AdvantageWrapper.wants_protocol_7
     loop_fields_logged = False
+    loop_ups_logged = False
     frame_size = vantagenext.AdvantageWrapper.frame_size
     send_command = vantagenext.AdvantageWrapper.send_command
     send_data = vantagenext.AdvantageWrapper.send_data

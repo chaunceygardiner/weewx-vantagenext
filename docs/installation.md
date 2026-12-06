@@ -272,6 +272,48 @@ What that changes:
   for either: they reach every service that sees the record.  Everything else in the
   packets and records is as with protocol 4.  The driver asks for this from any console
   that says protocol 5 or later.
+- **The UPS, from a console that speaks protocol 7.**  The console runs from a UPS and
+  reads it through apcupsd.  Every LOOP packet then carries four of its values:
+  `consBatteryVoltage`, the UPS battery's voltage; `upsRuntime`, the runtime it has left,
+  in seconds; `upsCharge`, its charge, in percent; and `upsOnBattery`, 1 while it runs on
+  its battery and 0 while it does not.  A value the console does not know (apcupsd is not
+  answering, or has lost the UPS) is None, the voltage included: a console's ordinary LOOP
+  packet would say 0 volts.
+
+  WeeWX makes each record's value from the LOOP packets of its interval (records the
+  console sends carry none).  The driver tells WeeWX how: the last runtime and charge of
+  the interval, as WeeWX already does for the voltage, and for `upsOnBattery` 1 if the UPS
+  was on battery at any time in it.  The last value is the last one known, so a record in
+  which apcupsd stopped answering part way through holds the value read before it did, and
+  a record in which no value was known holds none.  This assumes `loop_hilo` is on, as it
+  is unless weewx.conf turns it off.  An `[Accumulator]` entry in weewx.conf that names one
+  of the three replaces the driver's for that field whole, as such an entry replaces
+  WeeWX's own, so give it an `extractor` too.
+
+  `consBatteryVoltage` has a column in WeeWX's database; the other three do not, and are
+  stored only once you add their columns, with WeeWX stopped:
+
+  ```
+  weectl database add-column upsRuntime --type=REAL
+  weectl database add-column upsCharge --type=REAL
+  weectl database add-column upsOnBattery --type=REAL
+  ```
+
+  Until then they reach every service that sees the packet or the record.  Reports that
+  `weewxd` runs know their units (seconds, percent and a count); for `weectl report run`,
+  which does not load the driver, add the names you use to `user/extensions.py`:
+
+  ```python
+  import weewx.units
+  weewx.units.obs_group_dict['upsRuntime'] = 'group_deltatime'
+  weewx.units.obs_group_dict['upsCharge'] = 'group_percent'
+  weewx.units.obs_group_dict['upsOnBattery'] = 'group_count'
+  ```
+
+  `weectl device --current` shows a Davis LOOP packet, so its voltage is the console's
+  ordinary one (0 when unknown) and it shows none of the three.  Everything else in the
+  packets and records is as with protocol 5.  The driver asks for this from any console
+  that says protocol 7 or later; one that says 6 is read as one that says 5.
 
 The startup lines differ accordingly:
 

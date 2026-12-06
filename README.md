@@ -92,7 +92,9 @@ problems below.
   that speaks protocol 3, each archive record's reception figure is of the time the console
   listened; from one that speaks protocol 4, it is the console's own count of the packets
   heard and due, and every station has one; from one that speaks protocol 5, solar
-  radiation and UV come finer, in LOOP packets and in records.
+  radiation and UV come finer, in LOOP packets and in records; from one that speaks
+  protocol 7, LOOP packets carry its UPS's battery voltage, runtime, charge and whether it
+  is on battery.
   → [An advantage console](https://chaunceygardiner.github.io/weewx-vantagenext/installation.html#an-advantage-console)
 
 - **The Davis sonic anemometer.**  `weectl device --set-wind-cup=3` selects it; see the

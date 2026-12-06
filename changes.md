@@ -63,6 +63,21 @@
   it leaves out the reception statistics only when the console does not
   answer for them, or answers with something that is not its five figures:
   any other error there was hidden, and Ctrl-C ignored.
+- From an advantage console that speaks protocol 7 or later, every LOOP
+  packet carries what the UPS the console runs from says: `consBatteryVoltage`
+  is the UPS battery's voltage, and three new fields give the runtime left in
+  seconds (`upsRuntime`), the charge in percent (`upsCharge`) and whether the
+  UPS is on battery (`upsOnBattery`, 1 or 0).  A value the console does not
+  know is None, the voltage included, where a console's LOOP packet says 0
+  volts.  The driver tells WeeWX how to make a record's value of each new
+  field: the last runtime and charge of the interval, and 1 if the UPS was on
+  battery at any time in it; an `[Accumulator]` entry naming the field in
+  weewx.conf replaces the driver's.  WeeWX stores the three only once you add
+  their columns (`weectl database add-column upsRuntime --type=REAL`, and the
+  same for `upsCharge` and `upsOnBattery`).  A UPS block the console's rules
+  do not allow is not used, its four fields are None, and it is logged once
+  for a connection (`LOOP: the frame stamped ... has a UPS block ...`).  A
+  console that says 6 or less is read as before.
 - From an advantage console that speaks protocol 5 or later, solar radiation
   and UV come finer than a Davis console gives them: radiation in tenths of a
   W/m² and UV in hundredths of an index, in every LOOP packet (`radiation`,

@@ -148,7 +148,7 @@ its own data and keeps its own clock:
   it is (its name, its version and its protocol number) and, in one line, the Davis
   console it answers the Davis commands as.  A console that says a later protocol than the
   driver's is spoken to in the driver's, and the row says both:
-  `6 (this driver speaks 5 to it)`.  In place of the clock report it shows the
+  `8 (this driver speaks 7 to it)`.  In place of the clock report it shows the
   console's time, whether the console reports its clock synchronized, and the difference
   from this computer's clock
   ([An advantage console](clock.md#an-advantage-console)); `CONSOLE SETTINGS` has no
@@ -161,7 +161,7 @@ its own data and keeps its own clock:
   that speaks protocol 3 each has its own interval and its reception figure for the time
   the console listened.  From one that speaks protocol 4 each has the console's own count
   of every station's reception, and from one that speaks protocol 5 its solar radiation
-  and UV finer.
+  and UV finer.  No record carries a UPS value, protocol 7's included.
 
 Every other option sends the same Davis commands as to any console.  What differs is whose
 setting it changes.

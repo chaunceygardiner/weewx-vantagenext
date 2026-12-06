@@ -34,6 +34,7 @@ from common import (ACK, ADV_E, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrap
                     command_reads,
                     archive_record_at,
                     bare_station, make_block, make_combined_frame, make_frame, make_frame_5,
+                    make_frame_7,
                     make_loop1, make_loop2, make_record_2, make_record_3, make_record_4,
                     make_record_5, make_stamped_record, means_block,
                     reply_reads, setup_reads, waiting_frames, with_crc)
@@ -44,6 +45,7 @@ from vantagenext import (AdvantageProtocol, AdvantageWrapper, DavisProtocol, Van
 
 import weewx
 from weewx.crc16 import crc16
+import weeutil.weeutil
 from weeutil.weeutil import startOfDay
 
 NAK = b'\x21'
@@ -2290,11 +2292,17 @@ class TestWeectlDevice:
         assert station.port.writes == [b'\n', b'ADVTIME\n']
         assert path.read_bytes() == before
 
-    def test_current_is_one_davis_loop_packet(self, capsys):
-        station = self.station([WAKE, ACK, make_loop1(outTemp=712)])
+    @pytest.mark.parametrize('protocol', [1, 7])
+    def test_current_is_one_davis_loop_packet(self, capsys, protocol):
+        # Whatever the console's protocol: so a protocol 7 console's voltage
+        # is LOOP1's, and no UPS field is printed.
+        station = self.station([WAKE, ACK, make_loop1(outTemp=712, consBatteryVoltage=2304)])
+        station.port.console_protocol = protocol
         VantageNextConfigurator.current(station)
         assert station.port.writes == [b'\n', b'LOOP 1\n']
-        assert 'outTemp: 71.2,' in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert 'outTemp: 71.2,' in out and 'consBatteryVoltage: 13.5,' in out
+        assert 'ups' not in out
         assert station.protocol._last_stamp is None
 
     def info_station(self, port):
@@ -2397,14 +2405,14 @@ class TestWeectlDevice:
 
         def reopened():
             console.console_name, console.console_version = 'console1', '1.0'
-            console.console_protocol = 6
+            console.console_protocol = 8
             raise weewx.WeeWxIOError('no answer')
         station.getFirmwareDate = reopened
         out = io.StringIO()
         VantageNextConfigurator.show_info(station, dest=out)
         assert ('      Name:                         console1\n'
                 '      Version:                      1.0\n'
-                '      Protocol:                     6 (this driver speaks 5 to it)\n'
+                '      Protocol:                     8 (this driver speaks 7 to it)\n'
                 ) in out.getvalue()
 
     def test_the_highest_protocol_is_the_newest_the_connection_asks_in(self):
@@ -2419,7 +2427,7 @@ class TestWeectlDevice:
                 == ScriptedAdvantage(console_protocol=highest).frame_size())
 
     @pytest.mark.parametrize('says, row', [
-        (1, '1'), (5, '5'), (6, '6 (this driver speaks 5 to it)')])
+        (1, '1'), (5, '5'), (6, '6'), (7, '7'), (8, '8 (this driver speaks 7 to it)')])
     def test_info_says_which_protocol_is_spoken_to_a_console_that_says_a_later_one(
             self, says, row):
         console = _InfoConsole(self.T)
@@ -2427,8 +2435,10 @@ class TestWeectlDevice:
         out = io.StringIO()
         VantageNextConfigurator.show_info(self.info_station(console), dest=out)
         assert '      Protocol:                     %s\n' % row in out.getvalue()
-        # The row's number is the one the connection is asked in.
+        # The row's number is one whose host requests the connection uses: a
+        # console that says 6 offers a host what one that says 5 does.
         assert console.wants_protocol_5() == (says >= 5)
+        assert console.wants_protocol_7() == (says >= 7)
 
     def test_a_difference_that_rounds_to_nothing_has_no_minus_sign(self):
         station = self.info_station(_InfoConsole(self.T - 0.004))
@@ -2855,29 +2865,31 @@ class TestTheConnectionsProtocol:
     """The port knows its connection's protocol number, through the real
     openPort and ADVID, and the requests and sizes follow it."""
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6])
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8])
     @pytest.mark.parametrize('last_stamp', [None, ADV_E])
     def test_the_loop_request_and_frame_follow_the_number(self, monkeypatch, protocol,
                                                           last_stamp):
-        two, five = protocol >= 2, protocol >= 5
-        sent = (combined_5(ADV_E + 2, loop2=dict(outTemp=702)) if five
+        two, five, seven = protocol >= 2, protocol >= 5, protocol >= 7
+        sent = (combined_7(ADV_E + 2, loop2=dict(outTemp=702)) if seven
+                else combined_5(ADV_E + 2, loop2=dict(outTemp=702)) if five
                 else combined(ADV_E + 2, loop2=dict(outTemp=702)) if two
                 else make_frame(make_loop2(outTemp=702), ADV_E + 2))
-        assert len(sent) == (260 if five else 256 if two else 105)
+        assert len(sent) == (268 if seven else 260 if five else 256 if two else 105)
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % protocol, b'\n\r', ACK, sent])
         wrapper.openPort()
         assert wrapper.console_protocol == protocol and wrapper.wants_protocol_2() == two
         assert (wrapper.console_name, wrapper.console_version) == ('console1', '0.9')
-        assert wrapper.wants_protocol_5() == five
+        assert wrapper.wants_protocol_5() == five and wrapper.wants_protocol_7() == seven
         assert wrapper.frame_size() == len(sent)
         station = bare_station(port=wrapper, loop_request=3)
         station.protocol._last_stamp = last_stamp
         got = list(station.protocol.loop_batch(1))
         assert [(p['dateTime'], p['outTemp']) for p in got] == [(ADV_E + 2, pytest.approx(70.2))]
         assert made[0].sent[2:] == [b'\n', b'ADVLOOP %d 1%s\n' % (
-            36 if five else 4 if two else 3, b' %d' % ADV_E if last_stamp else b'')]
+            100 if seven else 36 if five else 4 if two else 3,
+            b' %d' % ADV_E if last_stamp else b'')]
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6])
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8])
     def test_the_download_request_and_records_follow_the_number(self, monkeypatch, protocol):
         two, three, four, five = protocol >= 2, protocol >= 3, protocol >= 4, protocol >= 5
         sent = (record_5(ADV_E, block=dict(outHumidity=456), outTemp=710) if five
@@ -2927,7 +2939,7 @@ class TestTheConnectionsProtocol:
         assert wrapper.console_protocol is None and not wrapper.wants_protocol_2()
         assert wrapper.console_name is None and wrapper.console_version is None
         assert not wrapper.wants_protocol_3() and not wrapper.wants_protocol_4()
-        assert not wrapper.wants_protocol_5()
+        assert not wrapper.wants_protocol_5() and not wrapper.wants_protocol_7()
         assert wrapper.frame_size() == 105
         # Closed.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 2])
@@ -2938,9 +2950,10 @@ class TestTheConnectionsProtocol:
         # Closed, after it said that a frame's finer fields were not used.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 5])
         wrapper.openPort()
-        wrapper.loop_fields_logged = True
+        wrapper.loop_fields_logged = wrapper.loop_ups_logged = True
         wrapper.closePort()
         assert not wrapper.loop_fields_logged and not wrapper.wants_protocol_5()
+        assert not wrapper.loop_ups_logged
         # An ADVID that fails, on a port whose last connection said 2.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 2],
                                    [b'\n\r', b'\n\rOK\n\rother 1 2 3\n\r'])
@@ -4221,3 +4234,325 @@ class TestProtocol5Captured:
         for finer, davis in zip(five, two):
             assert {k: v for k, v in finer.items() if k != 'radiation'} \
                 == {k: v for k, v in davis.items() if k != 'radiation'}
+
+
+# ===============================================================================
+#                 Protocol 7: the UPS block in LOOP
+# ===============================================================================
+
+def combined_7(epoch, ups=(DASH,) * 4, radiation=DASH, uv=DASH, loop1=None, loop2=None,
+               block=None):
+    """A protocol 7 frame: as combined_5(), with the UPS block's four raw
+    fields (voltage, runtime, charge, on battery; dashes when not given)."""
+    return make_frame_7(make_loop1(**(loop1 or {})), make_loop2(**(loop2 or {})),
+                        make_block(vantagenext.loop_block, **(block or {})), radiation, uv,
+                        ups, epoch)
+
+
+UPS_KEYS = ('consBatteryVoltage', 'upsRuntime', 'upsCharge', 'upsOnBattery')
+
+
+class TestProtocol7Frames:
+    """A console that says 7 sends, in every LOOP frame, what its UPS says,
+    after protocol 5's fields."""
+
+    E = ADV_E
+    # LOOP1's console battery voltage, raw: 2304 is 13.50 V in the console's
+    # encoding.  The block's voltage is set apart from it, so that which one
+    # the packet holds shows.
+    DAVIS = dict(consBatteryVoltage=2304, radiation=60, UV=34)
+    LINE = ("LOOP: the frame stamped %d has a UPS block the console's rules do not allow "
+            "(%d, %d, %d and %d).  It is not used.  This is said once for a connection.")
+    RADIATION_LINE = ("LOOP: the frame stamped %d has a radiation and a UV the console's rules "
+                      "do not allow (%d and %d).  They are not used.  This is said once for a "
+                      "connection.")
+
+    def frame(self, epoch, ups=(5460, 2480, 1000, 0), radiation=598, uv=DASH, **loop2):
+        return combined_7(epoch, ups, radiation, uv, loop1=dict(self.DAVIS),
+                          loop2=dict(self.DAVIS, **loop2))
+
+    def batch(self, frames, console_protocol=7):
+        station = station_on([WAKE, ACK] + frames, console_protocol=console_protocol)
+        return station, list(station.protocol.loop_batch(len(frames)))
+
+    @staticmethod
+    def ups(packet):
+        return tuple(packet[k] for k in UPS_KEYS)
+
+    def test_the_specifications_bytes(self):
+        built = combined_7(ADV_E, (5460, 2480, 1000, 0), 598, DASH)
+        assert len(built) == 268 and crc16(built) == 0
+        assert built[254:262] == bytes.fromhex('5415B009E8030000')
+        assert built[262:266] == bytes.fromhex('C09EF96A')
+        assert built[:254] == combined_5(ADV_E, 598)[:254]
+
+    @pytest.mark.parametrize('ups, read', [
+        ((5460, 2480, 1000, 0), (54.6, 14880, 100.0, 0)),
+        ((1350, 125, 873, 1), (13.5, 750, 87.3, 1)),
+        ((0, 0, 0, 0), (0.0, 0, 0.0, 0)),
+        ((32766, 32766, 32766, 1), (327.66, 196596, 3276.6, 1)),   # the console's bounds
+        ((DASH, 2480, 1000, 0), (None, 14880, 100.0, 0)),          # each unknown on its own
+        ((5460, DASH, 1000, 0), (54.6, None, 100.0, 0)),
+        ((5460, 2480, DASH, 0), (54.6, 14880, None, 0)),
+        ((5460, 2480, 1000, DASH), (54.6, 14880, 100.0, None)),
+        ((DASH,) * 4, (None,) * 4),
+    ])
+    def test_the_blocks_values_are_the_packets(self, ups, read, caplog):
+        with caplog.at_level(logging.INFO):
+            station, (packet,) = self.batch([self.frame(self.E + 2, ups)])
+        # Every key is there, None where the console does not know it; the
+        # voltage is the block's, not LOOP1's 13.50, and not LOOP1's 0 for
+        # an unknown one.
+        assert self.ups(packet) == pytest.approx(read)
+        assert lines(caplog) == [] and not station.port.loop_ups_logged
+
+    def test_the_rest_of_the_frame_is_read_as_protocol_5s(self):
+        E = self.E
+        station, got = self.batch([
+            combined_7(E + 2, (5460, 2480, 1000, 0), 598, 345,
+                       loop1=dict(dayRain=10, windSpeed=5, monthRain=123),
+                       loop2=dict(dayRain=10, windSpeed=7, outTemp=702),
+                       block=dict(outHumidity=456)),
+            combined_7(E + 4, (5460, 2480, 1000, 0), 598, loop1=dict(dayRain=12),
+                       loop2=dict(dayRain=12))])
+        p = got[0]
+        assert p['dateTime'] == E + 2 and p['windSpeed'] == 7.0
+        assert p['outTemp'] == pytest.approx(70.2) and p['monthRain'] == pytest.approx(1.23)
+        assert p['outHumidity'] == pytest.approx(45.6)
+        assert (p['radiation'], p['UV']) == pytest.approx((59.8, 3.45))
+        assert got[1]['rain'] == pytest.approx(0.02)
+        assert station.protocol._last_stamp == E + 4
+
+    @pytest.mark.parametrize('ups', [
+        (-1, 2480, 1000, 0), (5460, -1, 1000, 0), (5460, 2480, -1, 0), (5460, 2480, 1000, -1),
+        (5460, 2480, 1000, 2), (-32768, DASH, DASH, DASH),
+        # The voltage unknown and another field at fault: all four are None,
+        # not LOOP1's voltage.
+        (DASH, 2480, -5, 0)])
+    def test_a_block_the_consoles_rules_do_not_allow_is_not_used(self, ups, caplog):
+        with caplog.at_level(logging.INFO):
+            station, (packet,) = self.batch([self.frame(self.E + 2, ups, outTemp=702)])
+        assert self.ups(packet) == (None,) * 4
+        # The rest of the packet is used, the radiation included.
+        assert packet['outTemp'] == pytest.approx(70.2) and packet['radiation'] == 59.8
+        assert lines(caplog) == [self.LINE % ((self.E + 2,) + ups)]
+        assert caplog.records[-1].levelno == logging.ERROR
+
+    def test_the_line_is_written_once_for_a_connection(self, caplog):
+        E = self.E
+        bad, good = (5460, 2480, 1000, 2), (5460, 2480, 1000, 0)
+        with caplog.at_level(logging.INFO):
+            station, got = self.batch([self.frame(E + 2, bad), self.frame(E + 4, bad),
+                                       self.frame(E + 6, good), self.frame(E + 8, bad)])
+        assert [p['upsOnBattery'] for p in got] == [None, None, 0, None]
+        assert lines(caplog) == [self.LINE % ((E + 2,) + bad)]
+
+    def test_each_of_the_two_lines_is_said_once_whatever_the_other_has_said(self, caplog):
+        E = self.E
+        bad = (5460, 2480, 1000, 2)
+        with caplog.at_level(logging.INFO):
+            station, got = self.batch([self.frame(E + 2, radiation=-1), self.frame(E + 4, bad),
+                                       self.frame(E + 6, bad, radiation=-1)])
+        assert lines(caplog) == [self.RADIATION_LINE % (E + 2, -1, DASH),
+                                 self.LINE % ((E + 4,) + bad)]
+        assert station.port.loop_fields_logged and station.port.loop_ups_logged
+
+    def test_a_new_connection_says_it_again(self, monkeypatch, caplog, sleeps):
+        _Monotonic(monkeypatch)
+        E = self.E
+        bad = (5460, 2480, 1000, 2)
+        wrapper, made = wrapper_on(
+            monkeypatch,
+            [b'\n\r', ID2 % 7, b'\n\r', ACK, self.frame(E + 2, bad), self.frame(E + 4, bad),
+             b''],
+            [b'\n\r', ID2 % 7, b'\n\r', ACK, self.frame(E + 6, bad), self.frame(E + 8, bad)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3)
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            loop = station.protocol.loop_batch(3)
+            got = [next(loop), next(loop)]
+            with pytest.raises(weewx.WeeWxIOError):
+                next(loop)
+            assert not wrapper.loop_ups_logged          # gone with the connection
+            got += list(station.protocol.loop_batch(2))
+        assert [p['dateTime'] for p in got] == [E + 2, E + 4, E + 6, E + 8]
+        assert [line for line in lines(caplog) if line.startswith('LOOP: the frame')] == [
+            self.LINE % ((E + 2,) + bad), self.LINE % ((E + 6,) + bad)]
+        assert made[1].sent[-1] == b'ADVLOOP 100 2 %d\n' % (E + 4)
+
+    @pytest.mark.parametrize('protocol', [5, 6])
+    def test_a_console_that_says_5_or_6_is_read_as_today(self, protocol):
+        station, (packet,) = self.batch(
+            [combined_5(self.E + 2, 598, loop1=dict(self.DAVIS), loop2=dict(self.DAVIS))],
+            console_protocol=protocol)
+        assert station.port.writes[-1] == b'ADVLOOP 36 1\n'
+        # LOOP1's voltage, and no UPS key.
+        assert packet['consBatteryVoltage'] == 13.5 and packet['radiation'] == 59.8
+        assert not any(k in packet for k in UPS_KEYS[1:])
+
+    def test_a_frame_that_fails_its_crc_ends_the_batch_at_the_stamp_before(self):
+        E = self.E
+        bad = bytearray(self.frame(E + 4))
+        bad[257] ^= 0xFF                                # in the UPS block
+        station = station_on([WAKE, ACK, self.frame(E + 2), bytes(bad)], console_protocol=7)
+        loop = station.protocol.loop_batch(2)
+        assert next(loop)['dateTime'] == E + 2
+        with pytest.raises(weewx.CRCError):
+            next(loop)
+        assert station.protocol._last_stamp == E + 2
+
+    def test_a_console_that_refuses_100_is_not_asked_for_an_older_form(self):
+        station = station_on([WAKE, NAK, WAKE, NAK], console_protocol=7)
+        for unused in range(2):
+            with pytest.raises(weewx.WeeWxIOError):
+                list(station.protocol.loop_batch(2))
+        assert [w for w in station.port.writes if w != b'\n'] == [b'ADVLOOP 100 2\n'] * 2
+
+    def test_the_wakeup_reads_past_waiting_frames_268_bytes_at_a_time(self, sleeps):
+        first, second = self.frame(ADV_E + 2), self.frame(ADV_E + 4)
+        wrapper = AdvantageWrapper('console1', 22222, 5.0, 1.2, 0.5)
+        wrapper.socket = _ScriptSocket([first[:2], first[2:], second[:2], second[2:], b'\n\r'])
+        wrapper.console_protocol = 7
+        wrapper.wakeup_console(1)
+        assert wrapper.socket.recvs == [] and wrapper._partial == b'' and not wrapper._awaiting
+
+    def test_a_console_upgraded_from_6_to_7_under_a_running_driver(self, monkeypatch, sleeps):
+        _Monotonic(monkeypatch)
+        E = self.E
+        old = combined_5(E + 2, 598, loop1=dict(self.DAVIS), loop2=dict(self.DAVIS))
+        wrapper, made = wrapper_on(monkeypatch,
+                                   [b'\n\r', ID2 % 6, b'\n\r', ACK, old, b''],
+                                   [b'\n\r', ID2 % 7, b'\n\r', ACK, self.frame(E + 4)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3)
+        loop = station.protocol.loop_batch(2)
+        got = [next(loop)]
+        with pytest.raises(weewx.WeeWxIOError):
+            next(loop)
+        got += list(station.protocol.loop_batch(1))
+        assert [(p['dateTime'], p['consBatteryVoltage'], p.get('upsRuntime')) for p in got] == [
+            (E + 2, 13.5, None), (E + 4, 54.6, 14880)]
+        assert 'upsRuntime' not in got[0]
+        assert [m.sent[-1] for m in made] == [b'ADVLOOP 36 2\n', b'ADVLOOP 100 1 %d\n' % (E + 2)]
+
+
+# Three consecutive LOOP frames from hotswap's console, asked for with 100
+# (2026-12-06 11:35 PST, protocol 7, its UPS on mains and full): from the
+# first frame to the last CRC, without the ACK.
+CAPTURED_7_LOOP = bytes.fromhex(
+    '4c4f4f00004f05d275ae02362002030355019f9effffffffffffffffffffffffff4b373bffffffffff00001b'
+    '9d010000ffff0000240011020e0014005410ffffffffffffff00000000000000000000000000000000000067'
+    '2400c1c50272060a0d49114c4f4f0001ff7fd275ae0236200203ff550119001c0006002d00ff7fff7f2f00ff'
+    '4bff35003600400000001b9d010000ffff0000000000000e00000002ddff0000e875c575d475ff00ffffffff'
+    'ffffffffffffff7fff7fff7fff7fff7fff7f0a0dc070f0021802af02a602ff7fff7fff7fff7fff7f25024c02'
+    'ff7fff7fff7fff7fff7fd301130220028102309a0400b6990400499a040023100c0154157008e803000014b9'
+    '156b11ff4c4f4f00004f05d275ae02362002040306009f9effffffffffffffffffffffffff4b373bffffffff'
+    'ff00001b9d010000ffff0000240011020e0014005410ffffffffffffff000000000000000000000000000000'
+    '000000672400c1c50272060a0d08144c4f4f0001ff7fd275ae0236200204ff060019001d0006002d00ff7fff'
+    '7f2f00ff4bff35003600400000001b9d010000ffff0000000000000e00000002ddff0000e875c575d475ff00'
+    'ffffffffffffffffffffff7fff7fff7fff7fff7fff7f0a0d107af0021802ae02a602ff7fff7fff7fff7fff7f'
+    '25024c02ff7fff7fff7fff7fff7fd301130220028102309a0400b6990400499a040023100c0154157008e803'
+    '000016b9156b22c54c4f4f00004f05d275ae02362002030301009f9effffffffffffffffffffffffff4b373b'
+    'ffffffffff00001b9d010000ffff0000240011020e0014005410ffffffffffffff0000000000000000000000'
+    '00000000000000672400c1c50272060a0d44804c4f4f0001ff7fd275ae0236200203ff01001a001d0006002d'
+    '00ff7fff7f2f00ff4bff35003600400000001b9d010000ffff0000000000000e00000002ddff0000e875c575'
+    'd475ff00ffffffffffffffffffffff7fff7fff7fff7fff7fff7f0a0d2290f0021802ae02a602ff7fff7fff7f'
+    'ff7fff7f25024c02ff7fff7fff7fff7fff7fd301130220028102309a0400b6990400499a040023100c015415'
+    '7008e803000018b9156b809f')
+
+
+class TestProtocol7Captured:
+    """Frames captured from a running console are read as its own values."""
+
+    def test_frames_captured_from_a_console(self, caplog):
+        reply = CAPTURED_7_LOOP
+        assert len(reply) == 3 * 268
+        frames = [reply[268 * n:268 * (n + 1)] for n in range(3)]
+        assert all(crc16(f) == 0 for f in frames)
+        with caplog.at_level(logging.INFO):
+            station = station_on([WAKE, ACK] + frames, console_protocol=7)
+            seven = list(station.protocol.loop_batch(3))
+            # The same frames as protocol 5 sends them: without the block.
+            station = station_on([WAKE, ACK] + [with_crc(f[:254] + f[262:266]) for f in frames],
+                                 console_protocol=5)
+            five = list(station.protocol.loop_batch(3))
+        assert lines(caplog) == []
+        assert [p['dateTime'] for p in seven] == [1796585748, 1796585750, 1796585752]
+        assert [TestProtocol7Frames.ups(p) for p in seven] == [(54.6, 12960, 100.0, 0)] * 3
+        assert [(p['radiation'], p['UV']) for p in seven] == [(413.1, 2.68)] * 3
+        # LOOP1's voltage is the same reading in the console's own encoding.
+        assert [p['consBatteryVoltage'] for p in five] == [54.6] * 3
+        for finer, davis in zip(seven, five):
+            assert {k: v for k, v in finer.items() if k not in UPS_KEYS} \
+                == {k: v for k, v in davis.items() if k not in UPS_KEYS}
+
+
+@pytest.fixture
+def accum_state():
+    """WeeWX's accumulator settings, put back as they were after the test:
+    accum.initialize changes them for the whole process."""
+    import weewx.accum
+    maps = list(weewx.accum.accum_dict.maps)
+    options = dict(weewx.accum._config_options)
+    yield weewx.accum
+    weewx.accum.accum_dict.maps[:] = maps
+    weewx.accum._config_options.clear()
+    weewx.accum._config_options.update(options)
+
+
+class TestTheUpsFieldsInWeewx:
+    """What the driver tells WeeWX about the three new fields when it is
+    imported: their units, and how a record is made of each."""
+
+    def test_their_unit_groups(self):
+        import weewx.units
+        assert [weewx.units.obs_group_dict[k] for k in UPS_KEYS] == [
+            'group_volt', 'group_deltatime', 'group_percent', 'group_count']
+        for system in (weewx.units.USUnits, weewx.units.MetricUnits, weewx.units.MetricWXUnits):
+            assert system['group_deltatime'] == 'second'
+
+    def test_a_record_holds_the_last_runtime_and_charge_and_whether_it_was_on_battery(
+            self, accum_state):
+        accum_state.initialize({})
+        accum = accum_state.Accum(weeutil.weeutil.TimeSpan(ADV_E - 300, ADV_E))
+        for t, ups in ((ADV_E - 290, (13.5, 900, 100.0, 0)), (ADV_E - 200, (12.9, 600, 80.0, 1)),
+                       (ADV_E - 100, (13.4, 540, 81.0, 0)), (ADV_E - 2, (None,) * 4)):
+            packet = dict(zip(UPS_KEYS, ups), dateTime=t, usUnits=weewx.US)
+            accum.addRecord(packet)
+        record = accum.getRecord()
+        # The last value read: the unknown at the end of the interval is not
+        # one.  On battery at any time in it.
+        assert [record[k] for k in UPS_KEYS] == [13.4, 540, 81.0, 1]
+
+    def test_a_record_in_which_none_was_known_holds_none(self, accum_state):
+        accum_state.initialize({})
+        accum = accum_state.Accum(weeutil.weeutil.TimeSpan(ADV_E - 300, ADV_E))
+        accum.addRecord(dict(zip(UPS_KEYS, (None,) * 4), dateTime=ADV_E - 2, usUnits=weewx.US))
+        assert [accum.getRecord()[k] for k in UPS_KEYS] == [None] * 4
+
+    def test_a_stations_accumulator_entry_wins(self, accum_state):
+        accum_state.initialize({'Accumulator': {'upsCharge': {'extractor': 'avg'}}})
+        accum = accum_state.Accum(weeutil.weeutil.TimeSpan(ADV_E - 300, ADV_E))
+        for t, charge in ((ADV_E - 200, 80.0), (ADV_E - 100, 90.0)):
+            accum.addRecord(dict(upsCharge=charge, upsRuntime=600, dateTime=t, usUnits=weewx.US))
+        record = accum.getRecord()
+        assert record['upsCharge'] == pytest.approx(85.0) and record['upsRuntime'] == 600
+
+    def test_the_drivers_entries_are_consulted_last(self):
+        # A map another extension appended before the driver's is consulted
+        # before it, as is anything prepended, and WeeWX's defaults.
+        chain = weeutil.weeutil.ListOfDicts({'upsRuntime': {'extractor': 'min'}},
+                                            {'upsCharge': {'extractor': 'avg'}})
+        vantagenext._register_accumulators(chain)
+        assert chain['upsRuntime'] == {'extractor': 'min'}
+        assert chain['upsCharge'] == {'extractor': 'avg'}
+        assert chain['upsOnBattery'] == {'extractor': 'max'}
+        assert chain.maps[-1] == {'upsRuntime': {'extractor': 'last'},
+                                  'upsCharge': {'extractor': 'last'},
+                                  'upsOnBattery': {'extractor': 'max'}}
+
+    def test_they_are_registered_when_the_driver_is_imported(self, accum_state):
+        accum_state.initialize({})
+        assert [accum_state.accum_dict.get(k) for k in UPS_KEYS[1:]] == [
+            {'extractor': 'last'}, {'extractor': 'last'}, {'extractor': 'max'}]

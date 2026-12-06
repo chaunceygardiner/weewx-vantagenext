@@ -24,6 +24,7 @@ import sys
 import time
 
 import weeutil.weeutil
+import weewx.accum
 import weewx.drivers
 import weewx.engine
 import weewx.units
@@ -569,6 +570,8 @@ class EthernetWrapper(BaseWrapper):
 #                                  mask 4, both packets in every frame.
 #                                  Protocol 5: mask 36, those and the
 #                                  packet's finer radiation and UV.
+#                                  Protocol 7: mask 100, those and the
+#                                  UPS block.
 #   ADVDMP <after> <max> [4|12|28|60]
 #                                  the archive records after an epoch, each
 #                                  with the epoch that ends its interval
@@ -727,6 +730,29 @@ class EthernetWrapper(BaseWrapper):
 #   252, the epoch at 254 and the CRC at 258.  Each field that is not a dash
 #   is the packet's radiation or UV; a dash leaves the Davis value.
 #
+# Protocol 7, asked of a connection whose console said 7 or more
+# (AdvantageWrapper.wants_protocol_7), adds to the LOOP frame what the UPS
+# the console runs from says, through apcupsd.  (Protocol 6 is ADVFILL, a
+# command between consoles that no host sends: a console that says 6 is
+# spoken to in protocol 5.)  Records are protocol 5's: the console keeps no
+# UPS value in one.
+#
+#   A LOOP frame is ADVANTAGE_FRAME_7 bytes, asked for with ADVLOOP's 100:
+#   protocol 5's first 254, then the UPS block's 8 (the battery's voltage in
+#   hundredths of a volt at 254, the runtime left in tenths of a minute at
+#   256, the charge in tenths of a percent at 258, and 1 or 0 for on
+#   battery at 260), the epoch at 262 and the CRC at 266.  Each is 2 bytes,
+#   signed, low byte first, 0x7FFF where the console does not know it (no
+#   answer from apcupsd, or apcupsd lost the UPS); the console holds the
+#   first three to 0 to 32,766 and the fourth to 0 or 1.  They are the
+#   packet's consBatteryVoltage (in place of LOOP1's, whose encoding says 0
+#   for unknown), upsRuntime in seconds, upsCharge in percent and
+#   upsOnBattery, and a field the console does not know is None, so all
+#   four are in every protocol 7 packet.  How WeeWX makes a record of the
+#   three new ones is the driver's (_register_accumulators): the last value
+#   of the interval for the runtime and the charge, and for on battery
+#   whether it was at any time.
+#
 # A field that is neither a dash nor 0 to 32,766 is a fault in the console,
 # and so in a record is a sensor's high below its mean (the console makes
 # both from the same readings).
@@ -737,6 +763,13 @@ class EthernetWrapper(BaseWrapper):
 # the line is written once for a connection (loop_fields_logged, below): a
 # frame comes every two seconds.  A console that says 5 and refuses 36 or 60
 # is not asked for an older form.
+#
+# So also a UPS block with a field that is neither a dash nor what the
+# console holds it to: none of the four is used, and each is None, the
+# voltage included (LOOP1's is made from the same value, so it is no second
+# reading, and is 0 where the block's is a dash).  The line is its own, and
+# is written once for a connection (loop_ups_logged).  A console that says 7
+# and refuses 100 is not asked for an older form.
 #
 # ADVID, after every open (_identify).  It is the guard against type =
 # advantage pointed at a Davis console or a WeatherLinkIP, which answer a line
@@ -753,7 +786,7 @@ class EthernetWrapper(BaseWrapper):
 # the console had already written come before the two bytes that answer it:
 # one in flight or, when WeeWX leaves the LOOP in the middle of a replay, as
 # many as were asked for less one, 20,895 bytes (50,944 in protocol 2, 51,740
-# in protocol 5).  The
+# in protocol 5, 53,332 in protocol 7).  The
 # base wake-up empties the input once a try, 4096 bytes, and whether that
 # takes the answer with it is a race, so against many frames it fails or
 # succeeds seconds late.  This
@@ -842,8 +875,9 @@ class EthernetWrapper(BaseWrapper):
 #   console_protocol     the number the console said when this connection was
 #                        opened (set by openPort after ADVID); None with no
 #                        connection (_drop, closePort).  It decides the
-#                        requests' form and the frames' size (wants_protocol_5
-#                        and wants_protocol_2, frame_size), the wake-up's
+#                        requests' form and the frames' size (wants_protocol_7,
+#                        wants_protocol_5 and wants_protocol_2, frame_size),
+#                        the wake-up's
 #                        drain included, and the download's request and its
 #                        records' size (wants_protocol_5, wants_protocol_4
 #                        and wants_protocol_3 with wants_protocol_2).
@@ -859,6 +893,10 @@ class EthernetWrapper(BaseWrapper):
 #                        (AdvantageProtocol._unpack_combined) until the
 #                        connection ends.  It decides only whether the line is
 #                        written: every such frame is handled the same.
+#   loop_ups_logged      the same, for the line that says a protocol 7 frame's
+#                        UPS block was not used, and in the same places; each
+#                        line is said once for a connection, whatever the
+#                        other has said.
 #
 # The base wake-up's flush and its second, "rude" read are not here: they are
 # for a console that may be asleep, on a stream with no way to tell a packet
@@ -897,12 +935,14 @@ class EthernetWrapper(BaseWrapper):
 # before it and says nothing, so what goes by while WeeWX restarts the driver
 # is neither sent again nor counted.
 
-# The size of a stamped LOOP frame, in protocol 1, in protocols 2 to 4 and in
-# protocol 5, and of a stamped archive record, in protocols 1, 2, 3, 4 and 5;
+# The size of a stamped LOOP frame, in protocol 1, in protocols 2 to 4, in
+# protocols 5 and 6 and in protocol 7, and of a stamped archive record, in
+# protocols 1, 2, 3, 4 and 5 (and later);
 # the most records one ADVDMP brings; and the protocol numbers.
 ADVANTAGE_FRAME = 105
 ADVANTAGE_FRAME_2 = 256
 ADVANTAGE_FRAME_5 = 260
+ADVANTAGE_FRAME_7 = 268
 ADVANTAGE_RECORD = 56
 ADVANTAGE_RECORD_2 = 80
 ADVANTAGE_RECORD_3 = 86
@@ -925,19 +965,48 @@ ADVANTAGE_BEAT = 2
 # that says 3 is still asked for protocol 3's.  ADVANTAGE_PROTOCOL_5 is the
 # number from which protocol 5's records and frames are asked for
 # (wants_protocol_5): a console that says 4 is still asked for protocol 4's.
+# ADVANTAGE_PROTOCOL_7 is the number from which protocol 7's frames are asked
+# for (wants_protocol_7): a console that says 6 is still asked for protocol
+# 5's.  There is no protocol 6 here: its one addition is a command between
+# consoles.
 ADVANTAGE_PROTOCOL_MIN = 1
 ADVANTAGE_PROTOCOL_2 = 2
 ADVANTAGE_PROTOCOL_3 = 3
 ADVANTAGE_PROTOCOL_4 = 4
 ADVANTAGE_PROTOCOL_5 = 5
+ADVANTAGE_PROTOCOL_7 = 7
 # The highest this driver speaks: a console that says more is spoken to in it.
-ADVANTAGE_PROTOCOL_HIGHEST = ADVANTAGE_PROTOCOL_5
+ADVANTAGE_PROTOCOL_HIGHEST = ADVANTAGE_PROTOCOL_7
 # Each station's reception in a protocol 4 record, by its transmitter ID: a
 # percentage, as WeeWX's own rxCheckPercent is.  Registered when this module
 # is imported, which weewxd does and "weectl report run" does not.
 for _station_id in range(1, 9):
     weewx.units.obs_group_dict['rxCheckPercentId%d' % _station_id] = 'group_percent'
 del _station_id
+# The UPS's, in a protocol 7 LOOP packet: the runtime left in seconds, the
+# charge in percent, and whether it is on battery (consBatteryVoltage is
+# WeeWX's own).  The driver chooses the unit it sends, so it chooses the group.
+weewx.units.obs_group_dict['upsRuntime'] = 'group_deltatime'
+weewx.units.obs_group_dict['upsCharge'] = 'group_percent'
+weewx.units.obs_group_dict['upsOnBattery'] = 'group_count'
+
+
+def _register_accumulators(accum_dict):
+    """How WeeWX makes a record's value of each UPS field from the LOOP
+    packets in its interval: the last runtime and charge the interval had,
+    not their mean, and whether the UPS was on battery at any time in it.
+
+    The map is appended, so it is consulted last: a station's [Accumulator]
+    entry naming the field wins (WeeWX 5.0 to 5.5 put that section first,
+    5.6 moves it to the front), as does a map another extension added, and
+    an entry replaces this one whole, as WeeWX's entries replace its
+    defaults.  WeeWX's own defaults name none of the three."""
+    accum_dict.extend({'upsRuntime': {'extractor': 'last'},
+                       'upsCharge': {'extractor': 'last'},
+                       'upsOnBattery': {'extractor': 'max'}})
+
+
+_register_accumulators(weewx.accum.accum_dict)
 # The wake-up reads past no more frames than this before it takes the bytes
 # for something else: more than the 199 that can be waiting (a request's 200
 # less the one that broke the LOOP).  A bound, not a retry count.
@@ -963,6 +1032,7 @@ class AdvantageWrapper(EthernetWrapper):
     _last_connect_at = None
     _connect_logged_at = None
     loop_fields_logged = False
+    loop_ups_logged = False
     # The protocol number the console said when this connection was opened;
     # None with no connection.  Its name and version likewise.
     console_protocol = None
@@ -1004,9 +1074,18 @@ class AdvantageWrapper(EthernetWrapper):
         4's and the frame's first 250 protocol 2's."""
         return self.console_protocol is not None and self.console_protocol >= ADVANTAGE_PROTOCOL_5
 
+    def wants_protocol_7(self):
+        """Whether this connection's LOOP frames are asked for in protocol 7's
+        form: its console said ADVANTAGE_PROTOCOL_7 or more.  False with no
+        connection.  The frame's first 254 bytes are protocol 5's; its
+        records are protocol 5's."""
+        return self.console_protocol is not None and self.console_protocol >= ADVANTAGE_PROTOCOL_7
+
     def frame_size(self):
         """The size of the LOOP frames this connection is sent, which is
         the size its batches ask for (AdvantageProtocol.loop_batch)."""
+        if self.wants_protocol_7():
+            return ADVANTAGE_FRAME_7
         if self.wants_protocol_5():
             return ADVANTAGE_FRAME_5
         return ADVANTAGE_FRAME_2 if self.wants_protocol_2() else ADVANTAGE_FRAME
@@ -1024,6 +1103,7 @@ class AdvantageWrapper(EthernetWrapper):
         self.console_protocol = None
         self.console_name = self.console_version = None
         self.loop_fields_logged = False
+        self.loop_ups_logged = False
         if self.socket is not None:
             try:
                 self.socket.close()
@@ -6214,12 +6294,14 @@ class AdvantageProtocol:
         self.port.wakeup_console(self.max_tries)
 
         # The form is the connection's, decided once for the batch: protocol
-        # 5's frame (protocol 2's and the finer radiation and UV), protocol
-        # 2's (both packets and the block) or loop_request's packets.  The
-        # size is the port's, which its wake-up reads past waiting frames by.
+        # 7's frame (protocol 5's and the UPS block), protocol 5's (protocol
+        # 2's and the finer radiation and UV), protocol 2's (both packets and
+        # the block) or loop_request's packets.  The size is the port's,
+        # which its wake-up reads past waiting frames by.
         combined = self.port.wants_protocol_2()
         size = self.port.frame_size()
-        mask = (36 if self.port.wants_protocol_5()
+        mask = (100 if self.port.wants_protocol_7()
+                else 36 if self.port.wants_protocol_5()
                 else 4 if combined else self.loop_request)
         # With the last stamp received, the console first sends the frames it
         # holds with a later one: those missed across a download or a reopen.
@@ -6295,8 +6377,8 @@ class AdvantageProtocol:
         return _buffer, epoch
 
     def _unpack_combined(self, frame, epoch):
-        """One LOOP packet from a protocol 2 frame, or a protocol 5 frame,
-        which is known by its length: LOOP1 at 0, LOOP2 at 99,
+        """One LOOP packet from a protocol 2 frame, a protocol 5 frame or a
+        protocol 7 frame, each known by its length: LOOP1 at 0, LOOP2 at 99,
         the block at 198 (the two Davis CRCs are not checked: the frame's
         covers every byte).  Where LOOP2 carries a field its reading is taken,
         a blank included: LOOP1's blank wind speed is 0, a calm, where
@@ -6304,9 +6386,9 @@ class AdvantageProtocol:
         LOOP1 gives the fields only it has.  The rain is worked out once,
         from the merged packet, after both halves have decoded: a frame that
         cannot be decoded leaves the rain's baseline where it was.  Then the
-        block's finer values replace the Davis ones, and last a protocol 5
-        frame's radiation and UV, where they are not a dash: see "An
-        advantage console"."""
+        block's finer values replace the Davis ones, then a protocol 5 or 7
+        frame's radiation and UV, where they are not a dash, and last a
+        protocol 7 frame's UPS block: see "An advantage console"."""
         # Which half is which is what the merge rests on: a frame whose halves
         # are not LOOP1 then LOOP2 cannot be decoded.
         if frame[4] != 0 or frame[103] != 1:
@@ -6319,7 +6401,7 @@ class AdvantageProtocol:
         loop_packet.update(loop2)
         station._add_rain(loop_packet)
         _apply_block(loop_packet, frame[198:250], loop_block, station.hardware_type)
-        if len(frame) == ADVANTAGE_FRAME_5:
+        if len(frame) >= ADVANTAGE_FRAME_5:
             fields = struct.unpack_from("<hh", frame, 250)
             if all(_means_field_allowed(field) for field in fields):
                 radiation, uv = _block_tenths(fields[0]), _block_hundredths(fields[1])
@@ -6333,7 +6415,29 @@ class AdvantageProtocol:
                 log.error("LOOP: the frame stamped %d has a radiation and a UV the console's "
                           "rules do not allow (%d and %d).  They are not used.  This is said "
                           "once for a connection.", epoch, *fields)
+        if len(frame) == ADVANTAGE_FRAME_7:
+            loop_packet.update(self._ups_block(frame, epoch))
         return loop_packet
+
+    def _ups_block(self, frame, epoch):
+        """The four UPS fields of a protocol 7 frame, each None where the
+        console does not know it, and all four None where the block is not
+        what the console's rules allow: see "An advantage console"."""
+        fields = struct.unpack_from("<hhhh", frame, 254)
+        if not (all(_means_field_allowed(field) for field in fields[:3])
+                and fields[3] in (0, 1, 0x7fff)):
+            if not self.port.loop_ups_logged:
+                self.port.loop_ups_logged = True
+                log.error("LOOP: the frame stamped %d has a UPS block the console's rules do "
+                          "not allow (%d, %d, %d and %d).  It is not used.  This is said once "
+                          "for a connection.", epoch, *fields)
+            fields = (0x7fff,) * 4
+        voltage, runtime, charge, on_battery = fields
+        return {'consBatteryVoltage': _block_hundredths(voltage),
+                # Tenths of a minute, so whole seconds.
+                'upsRuntime': runtime * 6 if runtime != 0x7fff else None,
+                'upsCharge': _block_tenths(charge),
+                'upsOnBattery': on_battery if on_battery != 0x7fff else None}
 
     def archive_records(self, since_ts, progress_fn=None):
         """A generator function to return archive records from an advantage

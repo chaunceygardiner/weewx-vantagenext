@@ -27,7 +27,7 @@ import pytest
 from common import (ACK, ADV_E, BASE_DT, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrapper,
                     SteeredConsole, advdmp_reads, advtime_reads, archive_page,
                     archive_record_at, dmpaft_reads, make_block, make_combined_frame,
-                    make_frame, make_frame_5, make_loop1, make_loop2, make_record_2,
+                    make_frame, make_frame_5, make_frame_7, make_loop1, make_loop2, make_record_2,
                     make_record_3, make_record_4, make_record_5, make_stamped_record,
                     means_block, setup_reads, waiting_frames)
 
@@ -408,6 +408,15 @@ def adv_frame(epoch, **overrides):
     return make_frame(make(**overrides), epoch)
 
 
+def record_5_at(epoch):
+    """A protocol 5 record, as a console that says 7 sends: ID 2 the ISS,
+    heard in full; no finer radiation or UV."""
+    return make_record_5(archive_record_at(datetime.datetime.fromtimestamp(epoch), outTemp=700,
+                                           wind_samples=114),
+                         make_block(vantagenext.record_block), 300, 300, 300,
+                         {2: (1, 114, 114, 0)}, means_block(), epoch)
+
+
 def adv_record(epoch, **overrides):
     return make_stamped_record(
         archive_record_at(datetime.datetime.fromtimestamp(epoch), **overrides), epoch)
@@ -635,6 +644,47 @@ class TestAdvantage:
             (E - 600, 59.5, pytest.approx(3.4)), (E - 300, 60.0, pytest.approx(3.4))]
         assert records == [(E - 600, 63.3, pytest.approx(4.0)), (E - 300, 63.0, pytest.approx(4.0))]
         assert packets == [(E - 8, 59.8, pytest.approx(3.4))]
+
+    def test_protocol_7_through_the_engine(self, monkeypatch, tmp_path):
+        # A console that says 7: LOOP is asked for with 100, and the record
+        # the console sends for the period has the UPS's values added by
+        # WeeWX from the period's packets, as the driver registered them:
+        # the last runtime, charge and voltage known (the packet stamped E,
+        # which knows none, is not one), and on battery at any time.  The
+        # catch-up record has none.  consBatteryVoltage is stored; WeeWX's
+        # schema has no column for the three new ones, which reach the
+        # services.
+        E = self.E
+        now = E - 10.0
+        ups = {E - 8: (1350, 900, 1000, 0), E - 6: (1290, 600, 800, 1),
+               E - 4: (1340, 540, 810, 0), E - 2: (1341, 530, 812, 0),
+               E: (0x7fff,) * 4, E + 2: (1360, 999, 999, 0)}
+        frames = [make_frame_7(make_loop1(outTemp=700), make_loop2(outTemp=700),
+                               make_block(vantagenext.loop_block), 0x7fff, 0x7fff,
+                               ups.get(stamp, ups[E + 2]), stamp)
+                  for stamp in range(E - 8, E + 17, 2)]
+        engine, port, clock, db_file = self.make_engine(
+            monkeypatch, tmp_path, now,
+            advdmp_reads([record_5_at(E - 300)])                                # the catch-up
+            + [WAKE] + advtime_reads(now)
+            + [WAKE, ACK] + frames
+            + advdmp_reads([record_5_at(E)])
+            + [WAKE, ACK, EndTest()],
+            console_protocol=7)
+        records = []
+        engine.bind(weewx.NEW_ARCHIVE_RECORD, lambda event: records.append(
+            tuple(event.record.get(k) for k in ('dateTime', 'consBatteryVoltage', 'upsRuntime',
+                                                'upsCharge', 'upsOnBattery'))))
+        with pytest.raises(EndTest):
+            engine.run()
+        monkeypatch.undo()
+        assert self.requests(port) == [b'ADVDMP 0 512 60\n', b'ADVTIME\n', b'ADVLOOP 100 200\n',
+                                       b'ADVDMP %d 512 60\n' % (E - 300),
+                                       b'ADVLOOP 100 200 %d\n' % (E + 16)]
+        assert records == [(E - 300, None, None, None, None),
+                           (E, 13.41, 3180, pytest.approx(81.2), 1)]
+        assert self.rows(db_file, 'SELECT dateTime, consBatteryVoltage FROM archive '
+                                  'ORDER BY dateTime') == [(E - 300, None), (E, 13.41)]
 
     def test_one_interval_end_to_end(self, monkeypatch, tmp_path):
         # The frame stamped E is in the period ending E; the frame stamped
