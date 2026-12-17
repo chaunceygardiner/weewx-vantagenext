@@ -27,6 +27,7 @@ import re
 
 import configobj
 import weeutil.config
+from weeutil.weeutil import to_bool
 
 from vantagenext import VantageNext, VantageNextConfEditor
 
@@ -63,7 +64,10 @@ LIVE_OPTIONS = ['type', 'port', 'host', 'driver']
 # Exempted BY NAME rather than by a rule, so that adding another exemption
 # has to be a deliberate act.  That auto-detection is covered by
 # test_protocol.py's test_no_iss_id_configured_guesses_from_transmitters.
-EXAMPLE_OPTIONS = ['iss_id']
+#
+# second_host is another: left out, there is no second console.  Covered by
+# test_second_console.py's test_without_a_second_a_stall_is_ridden_out.
+EXAMPLE_OPTIONS = ['iss_id', 'second_host']
 
 
 def install_module():
@@ -116,7 +120,7 @@ class TestStanzaShape:
         green."""
         found = commented_options(install_module().vantagenext_config)
         assert sorted(found) == [
-            'iss_id', 'loop_request']
+            'iss_id', 'loop_request', 'second_host', 'second_inside', 'second_tcp_port']
         # Prose comments must not be mistaken for assignments.
         assert 'Connection type: serial or ethernet' not in found
 
@@ -183,10 +187,16 @@ class TestCommentedValuesMatchTheCode:
 
     def test_driver_options(self, monkeypatch):
         commented = commented_options(install_module().vantagenext_config)
+        # The port made from a stanza in which only second_host is uncommented
+        # (and before the factory is replaced, below).
+        pair = VantageNext._port_factory(dict(type='advantage', host='console1',
+                                              second_host='console2'))
         station = self.station_with_no_options(monkeypatch)
         for name in EXAMPLE_OPTIONS:
             commented.pop(name)
         assert int(commented.pop('loop_request')) == station.loop_request
+        assert int(commented.pop('second_tcp_port')) == pair.second.port
+        assert to_bool(commented.pop('second_inside')) is pair.second_inside
         # Every commented option has now been held to the driver's value.
         assert commented == {}
 
@@ -260,4 +270,4 @@ class TestMergedStanza:
         # An indentation check cannot see a DROPPED block -- there is no line
         # left to measure -- so count them.  All five, or the ones that
         # vanished did so silently.
-        assert seen == 2
+        assert seen == 5

@@ -22,8 +22,9 @@ can be left alone.
 
 ## Options shown commented out
 
-The installer writes two options to `weewx.conf` **commented out**, one showing the driver's
-own default and the other an example of the form:
+The installer writes five options to `weewx.conf` **commented out**.  `loop_request`,
+`second_tcp_port` and `second_inside` show the driver's own default, and `iss_id` and
+`second_host` an example of the form (the three for a second console since 3.5):
 
 ```
     # The type of LOOP packet to request: 1 = LOOP1; 2 = LOOP2; 3 = both
@@ -40,8 +41,7 @@ Eight options that are rarely changed are not written at all (3.0) — `baudrate
 `tcp_port`, `tcp_send_delay`, `timeout`, `wait_before_retry`, `command_delay`, `max_tries`
 and `model_type`.  An option that is not in your `weewx.conf` behaves exactly as if it were
 commented out; add the line to set it.  A station installed before 3.0 has them, live or
-commented, and they go on working as they did.  Nor are the three that name a second
-advantage console written (3.5): `second_host`, `second_tcp_port` and `second_inside`.
+commented, and they go on working as they did.
 
 ## The options
 

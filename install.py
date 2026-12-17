@@ -69,6 +69,22 @@ vantagenext_config = """
     # is required:
     host = 1.2.3.4
 
+    # The next three are only for type = advantage, and only if you have two
+    # advantage consoles.
+    #
+    # The IP Address/hostname of the second console, which is read while the
+    # first (the one host names) does not answer.  Left commented out, there
+    # is no second console.  The value below is only an example of the form.
+    #second_host = 1.2.3.5
+
+    # The second console's TCP port:
+    #second_tcp_port = 22222
+
+    # Whether to use the second console's own inside temperature and humidity,
+    # and the values of its UPS, while it is read.  It is in another room, so
+    # they are left out unless this is True:
+    #second_inside = False
+
     # The type of LOOP packet to request: 1 = LOOP1; 2 = LOOP2; 3 = both
     #loop_request = 1
 

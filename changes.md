@@ -41,7 +41,8 @@
   and asks for the console's host.  `type = ethernet` works with an advantage console as before, as with any
   Davis console.
 - With `type = advantage` a second advantage console can be named
-  (`second_host`, and `second_tcp_port` if it is not 22222).  WeeWX reads it
+  (`second_host`, and `second_tcp_port` if it is not 22222; a new install's
+  weewx.conf has the three options for it commented out).  WeeWX reads it
   while the first does not answer: from about five seconds after the first
   closed its connection, unless it is back by then, as it is after an
   upgrade, or after one read timeout when the first goes silent or answers

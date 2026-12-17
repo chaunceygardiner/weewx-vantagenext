@@ -422,10 +422,11 @@ both consoles are away when WeeWX starts, it does what it does with one: it stop
 ## What the installer writes
 
 One section, `[VantageNext]`, and nothing else: no services, no reports, no database.
-Four options are written live — `type`, `port`, `host` and `driver` — and two are written
-commented out: `loop_request`, showing the driver's own default, and `iss_id`, showing an
-example of the form, since left out the driver finds the ISS itself.  The
-options hardly anyone changes are not written at all.  [Configuration](configuration.md)
+Four options are written live — `type`, `port`, `host` and `driver` — and five are written
+commented out: `loop_request`, `second_tcp_port` and `second_inside`, showing the driver's own
+default, and `iss_id` and `second_host`, each showing an example of the form, since left out
+the driver finds the ISS itself and there is no second console.  The options hardly anyone
+changes are not written at all.  [Configuration](configuration.md)
 covers every option, written or not.
 
 `host` is written even on a serial station, with a placeholder address.  It is ignored
