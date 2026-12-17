@@ -28,7 +28,7 @@ import weewx.accum
 import weewx.drivers
 import weewx.engine
 import weewx.units
-from weeutil.weeutil import to_int, to_sorted_string
+from weeutil.weeutil import to_bool, to_int, to_sorted_string
 from weeutil.weeutil import startOfDay
 from weewx.crc16 import crc16
 
@@ -133,6 +133,17 @@ class BaseWrapper:
         self.wait_before_retry = wait_before_retry
         self.command_delay = command_delay
         self.timeout = timeout             # the read timeout the device is opened with
+
+    def batches_failed(self):
+        """Told by genLoopPackets, before the port is closed and opened again,
+        that LOOP_BATCH_TRIES batches in a row have failed on it.  Only a port
+        with a second console to turn to does anything about it
+        (AdvantagePair)."""
+
+    def ready_to_retry(self, max_tries):
+        """Told by a caller that asks again without a wake-up of its own
+        (_determine_hardware).  Nothing to do, but for a port whose failed
+        read may have ended the connection (AdvantageWrapper)."""
 
     def read(self, nbytes=1):
         raise NotImplementedError
@@ -1014,6 +1025,9 @@ ADVANTAGE_DRAIN_FRAMES = 250
 # No connection is opened by a resync or a wake-up (_connect) sooner than this
 # many seconds after the last such attempt began.
 ADVANTAGE_RESYNC_WAIT = 5
+# ADVTIME's line: the seconds with three digits of milliseconds, and a 1 or a 0
+# for whether the console's clock is synchronized.
+ADVTIME_REPLY = re.compile(rb'(\d+)\.(\d{3}) ([01])')
 # ADVID's reply is read no further than this.  The longest a console sends is
 # 217 bytes: the fixed word, and three fields of at most 63 characters.
 ADVANTAGE_ID_MAX = 256
@@ -1040,6 +1054,20 @@ class AdvantageWrapper(EthernetWrapper):
     console_version = None
 
     NO_CONNECTION = "no connection to the console"
+
+    # What the protocol asks of the port for the sake of a second console
+    # (AdvantagePair).  Here there is one: the one being read never changes,
+    # its rain bucket is what _setup read, nothing it sends is left out, and
+    # its records are taken as they come.
+    reading = None
+    on_second = False
+    rain_bucket = None
+    left_out = ()
+    # How a line names the console.
+    named = 'the console'
+    # No exchange of an identification lasts past this, on the monotonic
+    # clock; a port with one console has only its read timeout.
+    _deadline = math.inf
 
     def __init__(self, host, port, timeout, wait_before_retry, command_delay,
                  loop_request_set=False):
@@ -1089,6 +1117,36 @@ class AdvantageWrapper(EthernetWrapper):
         if self.wants_protocol_5():
             return ADVANTAGE_FRAME_5
         return ADVANTAGE_FRAME_2 if self.wants_protocol_2() else ADVANTAGE_FRAME
+
+    def loop_mask(self, loop_request):
+        """The mask that asks this connection for its LOOP frames: protocol
+        7's frame (protocol 5's and the UPS block), protocol 5's (protocol
+        2's and the finer radiation and UV), protocol 2's (both packets and
+        the block) or, in protocol 1, loop_request's packets."""
+        if self.wants_protocol_7():
+            return 100
+        if self.wants_protocol_5():
+            return 36
+        return 4 if self.wants_protocol_2() else loop_request
+
+    def ready_to_retry(self, max_tries):
+        # Only a wake-up opens another connection.
+        self.wakeup_console(max_tries)
+
+    def received(self):
+        """Told by the protocol that a LOOP frame or a download's reply has
+        passed its CRC.  With one console nothing depends on it."""
+
+    def look(self, last_stamp):  # @UnusedVariable
+        """Asked by the protocol between two LOOP frames: whether the port
+        has just changed console, which ends the batch.  With one console,
+        never."""
+        return False
+
+    def ask_again(self):
+        """Told by the protocol, on an idle connection before each LOOP
+        batch, to read again what two consoles are compared by.  With one
+        there is nothing to compare."""
 
     def connected(self):
         """Whether the port has a connection.  Asked of the socket, which
@@ -1417,24 +1475,24 @@ class AdvantageWrapper(EthernetWrapper):
             self.socket.close()
             raise
 
-    def _exchange(self, data, done):
+    def _exchange(self, data, done, most=ADVANTAGE_ID_MAX):
         """Send data on the socket, then receive until done(buffer) or
-        ADVANTAGE_ID_MAX bytes.  Returns the buffer and how receiving ended:
+        `most` bytes.  Returns the buffer and how receiving ended:
         None (done), 'timeout', 'closed', or the socket's error.  Each
         receive takes whatever part of the reply has come, so a reply split
         across segments is put together; the whole exchange is given the
         read timeout, however many pieces the reply comes in."""
         import socket
         buffer = b''
-        deadline = _monotonic() + self.timeout
+        deadline = min(_monotonic() + self.timeout, self._deadline)
         try:
             self.socket.sendall(data)
-            while not done(buffer) and len(buffer) < ADVANTAGE_ID_MAX:
+            while not done(buffer) and len(buffer) < most:
                 remaining = deadline - _monotonic()
                 if remaining <= 0:
                     return buffer, 'timeout'
                 self.socket.settimeout(remaining)
-                received = self.socket.recv(ADVANTAGE_ID_MAX - len(buffer))
+                received = self.socket.recv(most - len(buffer))
                 if not received:
                     return buffer, 'closed'
                 buffer += received
@@ -1576,6 +1634,585 @@ class AdvantageWrapper(EthernetWrapper):
 
         log.error("Unable to wake up Vantage console")
         raise weewx.WakeupError("Unable to wake up Vantage console")
+
+
+# ===============================================================================
+#                           class AdvantagePair
+# ===============================================================================
+
+# A second console
+#
+# With type = advantage, weewx.conf may name a second advantage console
+# (second_host).  weewxd's driver reads it while the first, the one host
+# names, does not answer, and goes back to the first by itself, so that live
+# data does not stand still.  Two consoles hear the same transmitters, stamp
+# their LOOP frames alike (one for each even second) and keep ten minutes of
+# them, so the second is asked for the frames after the last stamp received,
+# whichever console that came from, and no packet is missed by the change.
+#
+# AdvantagePair is the port, in place of AdvantageWrapper, only when a second
+# is named.  It differs from it in which console an opening reaches, in when a
+# connection is given up, and in what the protocol is told of the console
+# being read; everything else, the four rules among it, is AdvantageWrapper's.
+# weectl device never has one (VantageNext.reads_second_console).
+#
+# A console's trouble (_Console.trouble_at) is when it stopped being of use:
+#
+#   begins   at the first failure after data, dated from when the operation
+#            that failed began: a connection found closed, a connect or an
+#            identification that failed, a read that timed out, five LOOP
+#            batches failed in a row.
+#   ends     when a LOOP frame or a download's reply from it passes its CRC
+#            (received), or it passes a look.  Not at an answer to ADVID or an
+#            ACK: the console's network side answers those for as long as its
+#            receiver is connected to it, hung or not.
+#
+# Which console an opening tries (_order), the next one when one fails:
+#
+#   WeeWX starts                         the first, the second.
+#   the connection was closed, or an     the first; the second if the first's
+#   opening failed                       trouble is SECOND_AFTER old.
+#   an OPEN connection was given up:     the other console, then the one given
+#   a read timed out, or five LOOP       up.  (Not the same one first: a hung
+#   batches failed in a row              console would answer ADVID again.)
+#   a resync                             the console being read, which is not
+#                                        in question; then by the second row.
+#
+# The wake-up, a resync, the reopen loop and the start all open the port by
+# openPort, so each of them follows the one rule.  Attempts are as far apart
+# as with one console, and one attempt may try both.
+#
+#   being read    event                                       then
+#   ------------  ------------------------------------------  -----------------
+#   none (start)  the first answers / only the second does    it / the second
+#   none (start)  neither answers                             raised to WeeWX
+#   the first     closed or refused, trouble SECOND_AFTER     the second, if it
+#                 old                                         answers
+#   the first     given up                                    the same
+#   the second    a look at the first fails                   the second
+#   the second    a look at the first succeeds                the first
+#   the second    closed                                      the first, if it
+#                                                             answers, else the
+#                                                             second
+#   the second    given up                                    the first, if it
+#                                                             answers, else the
+#                                                             second
+#   either        neither answers                             tried again
+#   any           the second answers and is refused           as if it had not
+#                 (_check_second)                             answered
+#
+# A look (look), between two LOOP frames, LOOK_EVERY seconds after the change
+# to the second and then after the last look: the first is connected to,
+# identified and asked for its last minute, the 30 frames that end 4 s before
+# its own time, all in LOOK_LIMIT seconds.  (A frame is made at most 2.1 s
+# after its second.)  A console keeps its frames from when its receiver
+# started, so those 30 say that it has run for a minute, that it is running,
+# and that it holds what comes next, so long as the last frame received is
+# within that minute: no look is made while the driver is further behind than
+# half of it.  It has then sent all that it was asked for, nothing is awaited
+# and nothing is kept, so its connection is at the port's "idle" and becomes
+# the port's.  A look that fails changes nothing.
+#
+# When WeeWX starts and the first answers, the second is connected to once and
+# closed again (_try_second), so that a name, a port or a setting that is
+# wrong is in the log then, and not found when the second is needed.
+#
+# What is used from the second as it is used from the first, and what is not:
+#
+#   the last stamp   the stream's: kept across a change.
+#   a frame at or before the last stamp, by SECOND_REPEATS seconds at most
+#                    read and not used, until the first frame used from the
+#                    console changed to.  It may not yet have made the frame
+#                    the other had sent, and answers with its next one
+#                    whatever its stamp.
+#   the day's rain   each console's own count: the first packet used after a
+#                    change has no rain, and the next ones are counted from
+#                    it.  The archive record has what fell between.
+#   the rain bucket  the connection's own (EEPROM 0x2B).
+#   inside temperature and humidity, the inside alarm and the UPS's values
+#                    another room's and another computer's: left out, the key
+#                    absent, unless second_inside is true.  WeeWX then fills a
+#                    divided interval's record from the LOOP packets of the
+#                    first.
+#   archive records  under their epochs, as the first's are.  But a second
+#                    whose oldest record begins after the last one stored
+#                    could never be followed by the first's older ones (WeeWX
+#                    asks for what is after its newest), so its records are
+#                    withheld until the first has been away SECOND_WITHHELD
+#                    seconds, the longest stop a console fills from its peer
+#                    (AdvantageProtocol._withheld).
+#
+# A second is refused (_check_second)
+#
+#   that speaks less than protocol 4: its records say neither their length
+#       nor their reception;
+#   whose archive interval is not the first's: records of two lengths overlap
+#       at a change, and the rain of the overlap would be counted twice;
+#   whose clock is more than SECOND_CLOCK seconds from the first's: the
+#       stamps are what ties the two together, so their clocks must be
+#       closely in step.
+#
+# The first's interval and clock are those it last said, at an opening or
+# before a LOOP batch (ask_again), which is every few minutes; a first not read
+# in this run is not compared with.  A clock is kept as its difference from
+# _monotonic, so that the host's own clock, which may be wrong or be set, plays
+# no part; and since the two would drift apart, it is compared with for
+# SECOND_CLOCK_FOR seconds.
+#
+# A console's address is kept once its name has been looked up, and used from
+# then on: a look-up has no time limit of its own, and with the name servers
+# away each would hold up the other console's turn.  The name is looked up
+# again, if that was last done ADDRESS_FOR seconds ago or more (_stale), at a
+# look and after an attempt in which both consoles failed.  One with no address
+# yet is looked up at any attempt, NO_ADDRESS_FOR seconds after the last.
+#
+# _monotonic readings, all: trouble_at; _looked_at, when the last look began
+# or the change to the second was made; looked_up_at, when a console's name
+# was last looked up; clock_at, when it last said its time.
+#
+# The lines a failing pair could repeat at every attempt (_may_say) are each
+# written once and then once in REOPEN_LOG_EVERY seconds, until a frame is
+# received.
+
+# The options, which no other type has.
+SECOND_OPTIONS = ('second_host', 'second_tcp_port', 'second_inside')
+# See above.  Attempts begin ADVANTAGE_RESYNC_WAIT (5) seconds apart, and half
+# a second less makes certain that the second attempt finds the trouble old.
+SECOND_AFTER = 4.5
+SECOND_REPEATS = 10
+SECOND_WITHHELD = 12 * 3600
+SECOND_CLOCK = 1.0
+SECOND_CLOCK_FOR = 3600
+# What is another room's, and another computer's, on the second console.
+SECOND_LEFT_OUT = ('inTemp', 'inHumidity', 'insideAlarm',
+                   'consBatteryVoltage', 'upsRuntime', 'upsCharge', 'upsOnBattery')
+
+
+class _Console:
+    """One of the two consoles: where it is, and what is known of it."""
+
+    def __init__(self, host, port):
+        self.host = host
+        self.port = port
+        # See "A second console".
+        self.trouble_at = None
+        self.why = None
+        self.address = None
+        self.looked_up_at = None
+        # The archive interval, the rain bucket and the time (less
+        # _monotonic) it last said, and when it said the time; None, never.
+        self.interval = None
+        self.rain_bucket = None
+        self.clock = None
+        self.clock_at = None
+        # What a line last said it was refused for.
+        self.refused = None
+
+    def note(self, said):
+        """Keep what it has just said of its settings and its time."""
+        self.interval, self.rain_bucket = said.archive_interval, said.rain_bucket
+        self.clock, self.clock_at = said.clock, _monotonic()
+
+    def begin_trouble(self, at, why):
+        if self.trouble_at is None:
+            self.trouble_at = at
+        self.why = why
+
+    def trouble_age(self):
+        return 0.0 if self.trouble_at is None else _monotonic() - self.trouble_at
+
+
+class AdvantagePair(AdvantageWrapper):
+    """The connection to one of two advantage consoles: see "A second
+    console"."""
+
+    # A connect and its identification last no longer than this, so that a
+    # console whose computer is off does not hold up the other.  (A lost
+    # first packet is sent again after one second.)
+    CONNECT_LIMIT = 1.5
+    LOOK_EVERY = 60
+    LOOK_LIMIT = 0.5
+    LOOK_FRAMES = 30
+    ADDRESS_FOR = 600
+    NO_ADDRESS_FOR = 60
+    # What the console last said (_ask_settings).
+    archive_interval = None
+    clock = None
+
+    def __init__(self, first, second, second_inside, timeout, wait_before_retry, command_delay,
+                 loop_request_set=False):
+        super().__init__(first.host, first.port, timeout, wait_before_retry, command_delay,
+                         loop_request_set)
+        self.first = first
+        self.second = second
+        self.second_inside = second_inside
+        # The console being read: the one the connection is to or, with no
+        # connection, last was to.  None until the port is first opened.
+        self.reading = None
+        # The console whose open connection was given up, until the next
+        # opening; and whether that opening is a resync's.
+        self._given_up = None
+        self._resyncing = False
+        # The connection being made, until it is the port's, so that closePort
+        # finds it whatever interrupted the making.
+        self._dialing = None
+        # When the read or write in hand began.
+        self._began = _monotonic()
+        self._looked_at = _monotonic()
+        self._second_since = _monotonic()
+        self._said = {}
+        self._drop()
+
+    # What the protocol asks of the console being read.
+
+    @property
+    def on_second(self):
+        return self.reading is self.second
+
+    @property
+    def left_out(self):
+        return SECOND_LEFT_OUT if self.on_second and not self.second_inside else ()
+
+    @property
+    def named(self):
+        return 'the console %s' % self.reading.host if self.reading else 'the console'
+
+    def first_away(self):
+        """How long the first console has been in trouble, in seconds."""
+        return self.first.trouble_age()
+
+    def received(self):
+        self.reading.trouble_at = None
+        self._said.clear()
+        self._connect_logged_at = None
+
+    def _may_say(self, kind):
+        """Whether to write a line that could repeat at every attempt: see "A
+        second console"."""
+        now = _monotonic()
+        if kind in self._said and now - self._said[kind] < VantageNext.REOPEN_LOG_EVERY:
+            return False
+        self._said[kind] = now
+        return True
+
+    # The connection's end.
+
+    def _drop(self):
+        super()._drop()
+        self.rain_bucket = self.archive_interval = self.clock = None
+        # Of the second console's records (AdvantageProtocol.archive_records):
+        # where its oldest begins, None until it is asked; and whether a gap
+        # in them has been logged.
+        self.oldest_start = None
+        self.gap_logged = False
+
+    def _lost(self, seen):
+        self.reading.begin_trouble(self._began, str(seen))
+        if self._may_say(('lost', self.reading)):
+            log.error("Lost the connection to %s (%s).", self.named, seen)
+        self._drop()
+
+    def _give_up(self, began, why):
+        """Close the connection, if it is still open, to a console that is of
+        no use, and have the next opening try the other one first."""
+        self.reading.begin_trouble(began, why)
+        if self._may_say(('given up', self.reading)):
+            log.error("Giving up the connection to %s: %s.", self.named, why)
+        self._given_up = self.reading
+        self._drop()
+
+    def read(self, chars=1):
+        self._began = _monotonic()
+        try:
+            return super().read(chars)
+        except weewx.WeeWxIOError:
+            if self.connected():
+                # The read's own timeout.  With another console to turn to, a
+                # stall is as good as a close: what was not received is asked
+                # for again by its stamp.
+                self._give_up(self._began, 'it sent nothing for %.0f seconds' % self.timeout)
+            raise
+
+    def write(self, data):
+        self._began = _monotonic()
+        super().write(data)
+
+    def batches_failed(self):
+        # Whether or not the last of them ended the connection.
+        self._give_up(_monotonic(), '%d LOOP batches in a row failed'
+                      % VantageNext.LOOP_BATCH_TRIES)
+
+    def closePort(self):
+        try:
+            super().closePort()
+        finally:
+            dialing, self._dialing = self._dialing, None
+            if dialing is not None:
+                dialing._drop()
+
+    # Its beginning.
+
+    def resync(self, why):
+        self._resyncing = True
+        try:
+            super().resync(why)
+        finally:
+            self._resyncing = False
+
+    def _order(self):
+        """The consoles an opening tries, in turn.  Whether the second follows
+        a first that was closed or refused is decided after the first has been
+        tried: see "A second console"."""
+        given_up, self._given_up = self._given_up, None
+        if given_up is not None:
+            yield self.second if given_up is self.first else self.first
+            yield given_up
+            return
+        if self._resyncing and self.on_second:
+            yield self.second
+            yield self.first
+            return
+        starting = self.reading is None
+        yield self.first
+        if starting or self.first.trouble_age() >= SECOND_AFTER:
+            yield self.second
+
+    def openPort(self, reopening=False):
+        self._drop()
+        starting = self.reading is None
+        failures = []
+        for console in self._order():
+            began = _monotonic()
+            try:
+                dialed = self._dial(console, self.CONNECT_LIMIT)
+            except weewx.WeeWxIOError as e:
+                console.begin_trouble(began, str(e))
+                failures.append(str(e))
+            else:
+                self._take(console, dialed)
+                if starting and console is self.first:
+                    self._try_second()
+                return
+        if len(failures) == 2:
+            # Either may have moved.
+            for console in (self.first, self.second):
+                if self._stale(console):
+                    self._look_up(console)
+        reason = '; '.join(failures)
+        # The reopen loop and _connect do their own logging.
+        if not reopening:
+            log.error("%s.", reason)
+        raise weewx.WeeWxIOError(reason)
+
+    def _try_second(self):
+        """At WeeWX's start, with the first console read: say whether the
+        second could be.  (_check_second says why one is refused.)"""
+        try:
+            dialed = self._dial(self.second, self.CONNECT_LIMIT)
+        except weewx.WeeWxIOError as e:
+            if self.second.refused is None:
+                log.error("The second console, %s, does not answer now (%s).  It is tried again "
+                          "when the first does not answer.", self.second.host, e)
+            return
+        self._dialing = None
+        dialed._drop()
+        log.info("The second console, %s, answers, and is read when the first, %s, does not.",
+                 self.second.host, self.first.host)
+
+    def _stale(self, console):
+        """Whether a console's name may be looked up again."""
+        kept_for = self.NO_ADDRESS_FOR if console.address is None else self.ADDRESS_FOR
+        return (console.looked_up_at is None
+                or _monotonic() - console.looked_up_at >= kept_for)
+
+    def _look_up(self, console):
+        """Look a console's name up.  Returns the error if that fails; the
+        address kept then stays."""
+        import socket
+        console.looked_up_at = _monotonic()
+        try:
+            console.address = socket.gethostbyname(console.host)
+        except (OSError, UnicodeError, TypeError) as e:
+            # (UnicodeError: a name that cannot be one.  TypeError: more than
+            # one, which a comma in weewx.conf makes a list.)
+            return e
+        return None
+
+    def _address(self, console, looking):
+        """The console's address: see "A second console"."""
+        error = "its name has not been found"
+        if (looking or console.address is None) and self._stale(console):
+            error = self._look_up(console)
+        if console.address is None:
+            raise weewx.WeeWxIOError("%s: %s" % (console.host, error))
+        return console.address
+
+    def _dial(self, console, limit, looking=False):
+        """A connection to a console, identified, with its settings read, in
+        `limit` seconds; for a look, with its last minute of frames seen.
+        Raises WeeWxIOError, naming the console, and leaves nothing open.
+        Nothing of the port's own connection is touched."""
+        import socket
+        address = self._address(console, looking)
+        dialed = AdvantageWrapper(console.host, console.port, self.timeout,
+                                  self.wait_before_retry, self.command_delay)
+        dialed._deadline = _monotonic() + limit
+        self._dialing = dialed
+        try:
+            try:
+                dialed.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                dialed.socket.settimeout(limit)
+                dialed.socket.connect((address, console.port))
+            except (OSError, OverflowError) as e:
+                # (OverflowError: a port number that cannot be one.)
+                raise weewx.WeeWxIOError("%s port %d: %s" % (console.host, console.port, e))
+            (dialed.console_name, dialed.console_version,
+             dialed.console_protocol) = dialed._identify()
+            self._ask_settings(dialed)
+            if console is self.second:
+                self._check_second(dialed)
+            if looking:
+                self._ask_last_minute(dialed)
+        except weewx.WeeWxIOError:
+            self._dialing = None
+            dialed._drop()
+            raise
+        # A shutdown, here or before it is taken, leaves it to closePort.
+        return dialed
+
+    @staticmethod
+    def _ask_settings(port):
+        """Read a console's rain bucket and archive interval (EEPROM 0x2B and
+        0x2D) and its time, on the socket of an idle connection: the driver's
+        own ways of asking begin with a wake-up, which would open the port
+        from inside its opening."""
+        reply, ended = port._exchange(b'EEBRD 2B 3\n', lambda buffer: len(buffer) >= 6)
+        if ended is not None or reply[:1] != _ack or len(reply) != 6 or crc16(reply[1:]):
+            raise weewx.WeeWxIOError("%s port %d did not give its settings (%s)"
+                                     % (port.host, port.port, ended or repr(reply)))
+        asked = _monotonic()
+        line, ended = port._exchange(b'ADVTIME\n', lambda buffer: buffer.count(b'\n\r') >= 3)
+        time_said = ADVTIME_REPLY.fullmatch(line[6:-2])
+        if ended is not None or line[:6] != b'\n\rOK\n\r' or not time_said:
+            raise weewx.WeeWxIOError("%s port %d did not give its time (%s)"
+                                     % (port.host, port.port, ended or repr(line)))
+        port.rain_bucket = (reply[1] & 0x30) >> 4
+        port.archive_interval = reply[3] * 60
+        port.clock = int(time_said.group(1)) + int(time_said.group(2)) / 1000.0 - asked
+
+    def ask_again(self):
+        self._began = _monotonic()
+        try:
+            self._ask_settings(self)
+        except weewx.WeeWxIOError as e:
+            # The connection is at no known place, if it is there at all.
+            self._lost(e)
+            raise
+        self.reading.note(self)
+
+    def _check_second(self, dialed):
+        """Raise if the second console is not one to read: see "A second
+        console".  Says so once for each reason."""
+        kind = refusal = None
+        first = self.first
+        if not dialed.wants_protocol_4():
+            kind = 'protocol'
+            refusal = ("it speaks advantage protocol %d, and a second console needs %d or later"
+                       % (dialed.console_protocol, ADVANTAGE_PROTOCOL_4))
+        elif first.interval not in (None, dialed.archive_interval):
+            kind = 'interval'
+            refusal = ("its archive interval is %d s and the first console's is %d s; set the "
+                       "two alike" % (dialed.archive_interval, first.interval))
+        elif (first.clock is not None and _monotonic() - first.clock_at < SECOND_CLOCK_FOR
+              and abs(dialed.clock - first.clock) > SECOND_CLOCK):
+            kind = 'clock'
+            refusal = ("its clock is %+.1f s from the first console's; keep the two in step"
+                       % (dialed.clock - first.clock))
+        if kind != self.second.refused:
+            self.second.refused = kind
+            if refusal:
+                log.error("The second console, %s, is not used: %s.", self.second.host, refusal)
+        if refusal:
+            raise weewx.WeeWxIOError("%s is not used: %s" % (self.second.host, refusal))
+
+    def _ask_last_minute(self, dialed):
+        """Raise unless the console sends its last minute whole: see "A second
+        console"."""
+        size = dialed.frame_size()
+        now = int(dialed.clock + _monotonic())
+        end = now - now % ADVANTAGE_BEAT - 2 * ADVANTAGE_BEAT
+        after = end - self.LOOK_FRAMES * ADVANTAGE_BEAT
+        whole = 1 + self.LOOK_FRAMES * size
+        reply, ended = dialed._exchange(
+            b"ADVLOOP %d %d %d\n" % (dialed.loop_mask(1), self.LOOK_FRAMES, after),
+            lambda buffer: len(buffer) >= whole, most=whole)
+        if ended is not None or reply[:1] != _ack:
+            raise weewx.WeeWxIOError("%s did not send its last minute (%s)"
+                                     % (dialed.host, ended or repr(reply[:1])))
+        frames = [reply[at:at + size] for at in range(1, whole, size)]
+        stamps = [struct.unpack_from("<I", frame, size - 6)[0] for frame in frames]
+        if (any(crc16(frame) for frame in frames)
+                or stamps != list(range(after + ADVANTAGE_BEAT, end + 1, ADVANTAGE_BEAT))):
+            raise weewx.WeeWxIOError("%s did not send its last minute whole" % dialed.host)
+
+    def _take(self, console, dialed):
+        """Make a connection that has been made the port's, and close the one
+        it had.  Nothing is awaited on it and nothing of it is kept, so the
+        port is idle; and its last exchange has put the read timeout back."""
+        was, why = self.reading, self.first.why
+        self._drop()
+        self.socket, self._dialing = dialed.socket, None
+        self.console_name, self.console_version = dialed.console_name, dialed.console_version
+        self.console_protocol = dialed.console_protocol
+        self.rain_bucket, self.archive_interval = dialed.rain_bucket, dialed.archive_interval
+        self.clock = dialed.clock
+        self.reading = console
+        other = self.second if console is self.first else self.first
+        if self._may_say(('opened', console)):
+            log.info("Advantage console %s: version %s, protocol %d.", self.console_name,
+                     self.console_version, self.console_protocol)
+            if self.wants_protocol_2() and self.loop_request_set:
+                log.info('%-19s: not used for the LOOP packets weewxd reads from this console '
+                         '(protocol 2 sends LOOP1 and LOOP2 in every frame)', 'loop_request')
+        if console is self.second and was is not self.second:
+            self._looked_at = self._second_since = _monotonic()
+            if self._may_say('to the second'):
+                log.error("Reading the second console, %s: the first, %s, has been in trouble for "
+                          "%.0f s (%s).", console.host, self.first.host, self.first_away(), why)
+        elif console is self.first and was is self.second:
+            if self._may_say('to the first'):
+                log.info("Reading the first console, %s, again, after %.0f s on the second.",
+                         console.host, _monotonic() - self._second_since)
+        if other.interval not in (None, dialed.archive_interval):
+            # Only a run that began on the second comes to this: a second that
+            # differs from the first is refused.  Or both have been changed.
+            if self._may_say('interval'):
+                log.error("The archive interval of %s is %d s, and %s said %d s.  Set the two "
+                          "alike, and restart WeeWX.", console.host, dialed.archive_interval,
+                          other.host, other.interval)
+        if other.rain_bucket not in (None, dialed.rain_bucket) and self._may_say('bucket'):
+            log.error("The rain bucket of %s is type %d, and %s said type %d.  Each one's rain is "
+                      "counted by its own; if one collector feeds both, one setting is wrong.",
+                      console.host, dialed.rain_bucket, other.host, other.rain_bucket)
+        console.note(dialed)
+
+    def look(self, last_stamp):
+        if not self.on_second or _monotonic() - self._looked_at < self.LOOK_EVERY:
+            return False
+        if self.clock + _monotonic() - last_stamp > self.LOOK_FRAMES:
+            # Behind, after a stall of WeeWX's: the second still has frames to
+            # send that the first may not hold.  Looked for once caught up.
+            return False
+        self._looked_at = _monotonic()
+        try:
+            dialed = self._dial(self.first, self.LOOK_LIMIT, looking=True)
+        except weewx.WeeWxIOError as e:
+            log.debug("The first console is not ready: %s", e)
+            return False
+        self._take(self.first, dialed)
+        # Its frames have been seen.
+        self.received()
+        return True
 
 
 # ===============================================================================
@@ -2259,6 +2896,14 @@ class VantageNext(weewx.drivers.AbstractDevice):
             [Optional. Default is 2]
 
             loop_request: Requested packet type. 1=LOOP; 2=LOOP2; 3=both.
+
+            second_host, second_tcp_port: A second advantage console, read
+            while the first does not answer.  [Optional.  Default is none, and
+            port 22222.  weewxd only, type = advantage only]
+
+            second_inside: Whether to use the second console's own inside
+            temperature and humidity and its UPS's values.  [Optional.
+            Default is False]
         """
 
         log.info('Driver version is %s', DRIVER_VERSION)
@@ -2283,7 +2928,9 @@ class VantageNext(weewx.drivers.AbstractDevice):
 
         # Get an appropriate port, depending on the connection type (this logs
         # the port's options):
-        self.port = VantageNext._port_factory(vp_dict)
+        self.port = VantageNext._port_factory(
+            vp_dict if self.reads_second_console
+            else {k: v for k, v in vp_dict.items() if k not in SECOND_OPTIONS})
         # Over ethernet (a WeatherLinkIP) every clock reading is to the whole
         # second, and the clock is steered from their fit: see _clock_state.
         self._ethernet = VantageNext._connection_type(vp_dict) == 'ethernet'
@@ -2432,6 +3079,11 @@ class VantageNext(weewx.drivers.AbstractDevice):
             self._protocol = (port, kind(self))
         return self._protocol[1]
 
+    # Whether a second console named in weewx.conf may be read (see "A second
+    # console").  Only weewxd's driver does: weectl device writes settings, and
+    # must never reach another console than the one it was pointed at.
+    reads_second_console = False
+
     def openPort(self):
         """Open up the connection to the console"""
         self.port.openPort()
@@ -2468,6 +3120,7 @@ class VantageNext(weewx.drivers.AbstractDevice):
                 except weewx.WeeWxIOError as e:
                     log.info('genLoopPackets: Error: %s. (try %d)' % (e, i + 1))
             else:
+                self.port.batches_failed()
                 self._reopen_port()
 
     def _reopen_port(self):
@@ -5250,6 +5903,8 @@ class VantageNext(weewx.drivers.AbstractDevice):
         # Determine the type of hardware:
         for count in range(self.max_tries):
             try:
+                if count:
+                    self.port.ready_to_retry(self.max_tries)
                 self.port.send_data(b"WRD\x12\x4d\n")
                 self.hardware_type = self.port.read()[0]
                 log.debug("Hardware type is %d", self.hardware_type)
@@ -5477,11 +6132,31 @@ class VantageNext(weewx.drivers.AbstractDevice):
                 # Nor is this: every reply on this connection is read to its
                 # end, however long it takes to come.
                 log.info('%-19s: not used with type = advantage', 'command_delay')
-            wrapper = AdvantageWrapper(hostname, tcp_port, timeout,
-                                       wait_before_retry, command_delay,
-                                       loop_request_set='loop_request' in vp_dict)
+            loop_request_set = 'loop_request' in vp_dict
+            second_host = vp_dict.get('second_host')
+            second_port = int(vp_dict.get('second_tcp_port', 22222))
+            if second_host and (second_host, second_port) == (hostname, tcp_port):
+                log.error('%-19s: not used: it is the console host names', 'second_host')
+                second_host = None
+            if second_host:
+                second_inside = to_bool(vp_dict.get('second_inside', False))
+                VantageNext._log_option(vp_dict, 'second_host', second_host)
+                VantageNext._log_option(vp_dict, 'second_tcp_port', second_port)
+                VantageNext._log_option(vp_dict, 'second_inside', second_inside)
+                wrapper = AdvantagePair(_Console(hostname, tcp_port),
+                                        _Console(second_host, second_port), second_inside,
+                                        timeout, wait_before_retry, command_delay,
+                                        loop_request_set=loop_request_set)
+            else:
+                wrapper = AdvantageWrapper(hostname, tcp_port, timeout,
+                                           wait_before_retry, command_delay,
+                                           loop_request_set=loop_request_set)
         else:
             raise weewx.UnsupportedFeature(connection_type)
+        if connection_type != 'advantage':
+            for option in SECOND_OPTIONS:
+                if option in vp_dict:
+                    log.info('%-19s: not used with type = %s', option, connection_type)
         if timeout == configured:
             VantageNext._log_option(vp_dict, 'timeout', '%s s' % timeout)
         else:
@@ -6277,6 +6952,11 @@ class AdvantageProtocol:
 
     # The epoch of the last stamped frame received: see "An advantage console".
     _last_stamp = None
+    # With a second console, which of the two sent that frame; and when a
+    # line last said that the second's records are being withheld.  See "A
+    # second console".
+    _stamped_by = None
+    _withheld_logged_at = None
 
     def loop_batch(self, N=1):
         """Generator function to return N stamped loop packets from an
@@ -6292,17 +6972,15 @@ class AdvantageProtocol:
         log.debug("Requesting %d stamped LOOP packets.", N)
 
         self.port.wakeup_console(self.max_tries)
+        self.port.ask_again()
 
-        # The form is the connection's, decided once for the batch: protocol
-        # 7's frame (protocol 5's and the UPS block), protocol 5's (protocol
-        # 2's and the finer radiation and UV), protocol 2's (both packets and
-        # the block) or loop_request's packets.  The size is the port's,
-        # which its wake-up reads past waiting frames by.
+        # The form is the connection's, decided once for the batch (see
+        # AdvantageWrapper.loop_mask).  The size is the port's, which its
+        # wake-up reads past waiting frames by.
         combined = self.port.wants_protocol_2()
         size = self.port.frame_size()
-        mask = (100 if self.port.wants_protocol_7()
-                else 36 if self.port.wants_protocol_5()
-                else 4 if combined else self.loop_request)
+        mask = self.port.loop_mask(self.loop_request)
+        self._take_rain_bucket()
         # With the last stamp received, the console first sends the frames it
         # holds with a later one: those missed across a download or a reopen.
         if self._last_stamp is None:
@@ -6341,35 +7019,67 @@ class AdvantageProtocol:
             else:
                 log.error("LOOP max tries (%d) exceeded.", self.max_tries)
                 raise weewx.RetriesExceeded("Max tries exceeded while getting LOOP data.")
-            try:
-                if combined:
-                    loop_packet = self._unpack_combined(_buffer, epoch)
-                else:
-                    loop_packet = self.station._unpackLoopPacket(_buffer[:95], stamp=epoch)
-            except weewx.WeeWxIOError as e:
-                # Received (the last stamp has moved past it), and not asked
-                # for again: on to the next frame.
-                log.error("LOOP frame stamped %d could not be decoded: %s", epoch, e)
-                continue
-            self.station.on_bad_read = False
-            self.station.pkt_count += 1
-            yield loop_packet
+            loop_packet = None
+            # (No bytes: a frame the other console had already sent.)
+            if _buffer is not None:
+                try:
+                    if combined:
+                        loop_packet = self._unpack_combined(_buffer, epoch)
+                    else:
+                        loop_packet = self.station._unpackLoopPacket(_buffer[:95], stamp=epoch)
+                except weewx.WeeWxIOError as e:
+                    # Received (the last stamp has moved past it), and not
+                    # asked for again: on to the next frame.
+                    log.error("LOOP frame stamped %d could not be decoded: %s", epoch, e)
+            if loop_packet is not None:
+                self._leave_out(loop_packet)
+                self.station.on_bad_read = False
+                self.station.pkt_count += 1
+                yield loop_packet
+            # After the packet has been handed on, so that it waits for
+            # nothing, and after a frame that gave none; and the batch ends
+            # with a change, since its form and what it asked for were the
+            # other connection's.
+            if self.port.look(self._last_stamp):
+                return
+
+    def _take_rain_bucket(self):
+        """Decode rain by the bucket of the console being read, where the
+        port knows it (a second console is named); else by the one _setup
+        read."""
+        if self.port.rain_bucket is not None:
+            self.station.rain_bucket_type = self.port.rain_bucket
+
+    def _leave_out(self, packet):
+        """Take out of a packet or a record what is not to be used from the
+        console being read: see "A second console"."""
+        for key in self.port.left_out:
+            packet.pop(key, None)
 
     def _get_stamped_frame(self, size):
         """Read a single stamped LOOP frame of the batch's size: its bytes
         and its stamp, the console's time for it, which is the 4 bytes
-        before the CRC."""
+        before the CRC.  The bytes are None for a frame the other console
+        had already sent: see "A second console"."""
         _buffer = self.port.read(size)
         if crc16(_buffer):
             raise weewx.CRCError("LOOP frame failed CRC check")
+        self.port.received()
         (epoch,) = struct.unpack_from("<I", _buffer, size - 6)
+        if self._last_stamp is not None and self.port.reading is not self._stamped_by:
+            if 0 <= self._last_stamp - epoch <= SECOND_REPEATS:
+                return None, epoch
+            # Its day's rain is another console's count.
+            self.station.save_day_rain = None
+        self._stamped_by = self.port.reading
         if self._last_stamp is not None:
             # The frames the console made between the last one received and
             # this one, and did not send.
             missing = (epoch - self._last_stamp) // ADVANTAGE_BEAT - 1
             if missing > 0:
-                log.error("LOOP: %d packet%s not received: the console sent nothing stamped "
+                log.error("LOOP: %d packet%s not received: %s sent nothing stamped "
                           "after %s and before %s.", missing, '' if missing == 1 else 's',
+                          self.port.named,
                           weeutil.weeutil.timestamp_to_string(self._last_stamp),
                           weeutil.weeutil.timestamp_to_string(epoch))
         # Received, whatever decoding makes of it.
@@ -6468,38 +7178,19 @@ class AdvantageProtocol:
             listening = self.port.wants_protocol_3()
             reception = self.port.wants_protocol_4()
             means = self.port.wants_protocol_5()
-            size = (ADVANTAGE_RECORD_5 if means
-                    else ADVANTAGE_RECORD_4 if reception
-                    else ADVANTAGE_RECORD_3 if listening
-                    else ADVANTAGE_RECORD_2 if blocks else ADVANTAGE_RECORD)
-            try:
-                if means:
-                    self.port.send_data(b"ADVDMP %d %d 60\n" % (after, ADVANTAGE_DMP_MAX))
-                elif reception:
-                    self.port.send_data(b"ADVDMP %d %d 28\n" % (after, ADVANTAGE_DMP_MAX))
-                elif listening:
-                    self.port.send_data(b"ADVDMP %d %d 12\n" % (after, ADVANTAGE_DMP_MAX))
-                elif blocks:
-                    self.port.send_data(b"ADVDMP %d %d 4\n" % (after, ADVANTAGE_DMP_MAX))
-                else:
-                    self.port.send_data(b"ADVDMP %d %d\n" % (after, ADVANTAGE_DMP_MAX))
-                header = self.port.read(3)
-                count, more = struct.unpack("<HB", header)
-                # Checked before it sizes a read: no more than were asked for.
-                if count > ADVANTAGE_DMP_MAX:
-                    raise weewx.WeeWxIOError("ADVDMP: %d records, more than the %d asked for"
-                                             % (count, ADVANTAGE_DMP_MAX))
-                body = self.port.read(count * size + 2)
-                if crc16(header + body):
-                    raise weewx.CRCError("ADVDMP reply failed CRC check")
-            except weewx.WeeWxIOError:
-                # From the request to the end of its reply: the reply is
-                # given up on, and the rest of it may still be on its way.  A
-                # new connection, before it is asked for again (see
-                # _ask_time).  A wake-up that fails is not in here:
-                # nothing was asked.
-                self.port._replace("a reply to ADVDMP was given up on")
-                raise
+            self._take_rain_bucket()
+            if self.port.on_second:
+                # Asked after each wake-up, any of which can have changed
+                # console, and once for a connection.
+                if self.port.oldest_start is None:
+                    self.port.oldest_start = self._ask_oldest_start()
+                    if self.port.oldest_start is None:
+                        self._say_withheld("has no records")
+                        return
+                    continue
+                if self._withheld(after):
+                    return
+            count, more, body, size = self._ask_records(after, ADVANTAGE_DMP_MAX)
             # Every request either yields a record with a later epoch or is
             # the last: the two checks that make this loop certain to end.
             # A reply that fails one was read whole and passed its CRC, so
@@ -6520,9 +7211,11 @@ class AdvantageProtocol:
                     return
                 # Past this record whatever decoding makes of it: asked
                 # for again, one that cannot be decoded would come again.
-                after = epoch
+                before, after = after, epoch
                 interval_secs, iss_secs, _not_allowed = (
                     self._listening_block(_record_string) if listening else (None, None, None))
+                if self.port.on_second and interval_secs is not None:
+                    self._note_gap(before, epoch - interval_secs)
                 try:
                     _record = self.station._unpackArchivePacket(_record_string[:52],
                                                                 stamp=epoch,
@@ -6552,9 +7245,90 @@ class AdvantageProtocol:
                     _finer = self._means_block(_record_string, epoch)
                     if _finer is not None:
                         _record.update(_finer)
+                self._leave_out(_record)
                 yield _record
             if not more:
                 return
+
+    def _ask_records(self, after, most):
+        """One ADVDMP, in the connection's own form (archive_records): how
+        many records came, whether there are more, the records' bytes with
+        their CRC, and the size of each."""
+        size, form = ((ADVANTAGE_RECORD_5, b' 60') if self.port.wants_protocol_5()
+                      else (ADVANTAGE_RECORD_4, b' 28') if self.port.wants_protocol_4()
+                      else (ADVANTAGE_RECORD_3, b' 12') if self.port.wants_protocol_3()
+                      else (ADVANTAGE_RECORD_2, b' 4') if self.port.wants_protocol_2()
+                      else (ADVANTAGE_RECORD, b''))
+        try:
+            self.port.send_data(b"ADVDMP %d %d%s\n" % (after, most, form))
+            header = self.port.read(3)
+            count, more = struct.unpack("<HB", header)
+            # Checked before it sizes a read: no more than were asked for.
+            if count > most:
+                raise weewx.WeeWxIOError("ADVDMP: %d records, more than the %d asked for"
+                                         % (count, most))
+            body = self.port.read(count * size + 2)
+            if crc16(header + body):
+                raise weewx.CRCError("ADVDMP reply failed CRC check")
+        except weewx.WeeWxIOError:
+            # From the request to the end of its reply: the reply is
+            # given up on, and the rest of it may still be on its way.  A
+            # new connection, before it is asked for again (see
+            # _ask_time).  A wake-up that fails is not in here:
+            # nothing was asked.
+            self.port._replace("a reply to ADVDMP was given up on")
+            raise
+        self.port.received()
+        return count, more, body, size
+
+    def _ask_oldest_start(self):
+        """The epoch the interval of the second console's oldest record
+        begins at; None if it has no record.  (A second console speaks
+        protocol 4 or later: its records say how long they are.)"""
+        count, _more, body, size = self._ask_records(0, 1)
+        if not count:
+            return None
+        (epoch,) = struct.unpack_from("<I", body, size - 4)
+        interval_secs = self._listening_block(body[:size])[0]
+        return epoch - (interval_secs or self.station.archive_interval)
+
+    def _withheld(self, after):
+        """Whether the second console's records are to wait for the first's:
+        see "A second console"."""
+        oldest = self.port.oldest_start
+        if oldest <= after:
+            return False
+        stamp = weeutil.weeutil.timestamp_to_string
+        since = 'the database is empty' if not after else 'the last stored is %s' % stamp(after)
+        if self.port.first_away() >= SECOND_WITHHELD:
+            log.error("ADVDMP: the first console has been away for %d hours.  The second's "
+                      "records, which begin %s, are taken (%s): what only the first has from "
+                      "before they begin will not be fetched when it returns.",
+                      SECOND_WITHHELD // 3600, stamp(oldest), since)
+            self.port.gap_logged = True
+            # The connection is not asked again, nor the line written.
+            self.port.oldest_start = 0
+            return False
+        self._say_withheld("has records from %s only, and %s" % (stamp(oldest), since))
+        return True
+
+    def _say_withheld(self, why):
+        """Once a day: WeeWX asks at every archive period."""
+        now = _monotonic()
+        if self._withheld_logged_at is None or now - self._withheld_logged_at >= 86400:
+            self._withheld_logged_at = now
+            log.error("ADVDMP: no archive records are taken from the second console, which %s.  "
+                      "They wait for the first console, for up to %d hours.", why,
+                      SECOND_WITHHELD // 3600)
+
+    def _note_gap(self, after, begins):
+        """Say, once for a connection, that the second console lacks records
+        the host lacks too."""
+        if begins > after and not self.port.gap_logged:
+            self.port.gap_logged = True
+            log.error("ADVDMP: %s has no record of %s to %s.  What follows is taken.",
+                      self.port.named, weeutil.weeutil.timestamp_to_string(after),
+                      weeutil.weeutil.timestamp_to_string(begins))
 
     @staticmethod
     def _listening_block(record):
@@ -6665,10 +7439,8 @@ class AdvantageProtocol:
             VantageNext._add_derived(_record)
             yield _record
 
-    # ADVTIME's line: the seconds with three digits of milliseconds, and a 1
-    # or a 0.  It is 16 bytes until 2286; the read gives up on a line that
-    # has not ended by ADVTIME_LINE_MAX.
-    ADVTIME_REPLY = re.compile(rb'(\d+)\.(\d{3}) ([01])')
+    # ADVTIME's line is 16 bytes until 2286; the read gives up on one that has
+    # not ended by this.
     ADVTIME_LINE_MAX = 32
 
     def _ask_time(self):
@@ -6696,7 +7468,7 @@ class AdvantageProtocol:
                     while (not line.endswith(b'\n\r')
                            and len(line) < self.ADVTIME_LINE_MAX):
                         line += self.port.read(1)
-                reply = self.ADVTIME_REPLY.fullmatch(line[:-2])
+                reply = ADVTIME_REPLY.fullmatch(line[:-2])
                 if reply and line.endswith(b'\n\r'):
                     console = int(reply.group(1)) + int(reply.group(2)) / 1000.0
                     return console - sent, reply.group(3) == b'1'
@@ -6830,6 +7602,8 @@ class AdvantageProtocol:
 
 class VantageNextService(VantageNext, weewx.engine.StdService):
     """Weewx service for the Vantage weather stations."""
+
+    reads_second_console = True
 
     def __init__(self, engine, config_dict):
         VantageNext.__init__(self, **config_dict[DRIVER_NAME])

@@ -24,7 +24,8 @@
   a restart of up to about a minute (a longer one is raised to WeeWX, as an
   outage of any console is).  Archive records come with their own times, so the repeated
   hour of a fall back is not ambiguous and no time change window is used.  The
-  console keeps its own clock: the driver steers and sets nothing, WeeWX's
+  console keeps its own clock, which must be closely in step with this
+  computer's: the driver steers and sets nothing, WeeWX's
   `Clock error` line reports the difference at every clock check, and the
   driver warns when the console says its clock is not synchronized and when
   WeeWX asks for a set past `max_drift`.  The console is asked who it is every
@@ -39,6 +40,24 @@
   `weectl station reconfigure` offers `advantage` among the connection types
   and asks for the console's host.  `type = ethernet` works with an advantage console as before, as with any
   Davis console.
+- With `type = advantage` a second advantage console can be named
+  (`second_host`, and `second_tcp_port` if it is not 22222).  WeeWX reads it
+  while the first does not answer: from about five seconds after the first
+  closed its connection, unless it is back by then, as it is after an
+  upgrade, or after one read timeout when the first goes silent or answers
+  and sends nothing.  It is asked for the LOOP packets after the last one
+  received, so none is missed by the change.  Once a minute the driver asks
+  the first console for its last minute of packets, and reads it again when
+  it has them.  The second console's inside temperature and humidity and its
+  UPS's values are left out while it is read, since they are another room's
+  and another UPS's; `second_inside = true` takes them.  The two consoles'
+  clocks must be closely in step.  A second whose clock is more than a second
+  from the first's, or whose archive interval is another, is not used; the
+  driver connects to it once when WeeWX starts and logs whether it can be.
+  One whose records begin after the last one WeeWX stored gives none until
+  the first has returned or been away for twelve hours.  Every change is
+  logged, and the lines about a connection name the console.  `weectl device`
+  never reads the second.  Without `second_host` nothing is different.
 - A weectl device action the console does not accept ends in one line and
   exit status 1, where it ended in a traceback: `Could not start with the console`,
   `The console refused the command` (an advantage console's refusal) or `The

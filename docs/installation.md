@@ -168,7 +168,14 @@ time:
     host = console1.example.com
 ```
 
-What that changes:
+**The console's clock and this computer's must be closely in step.**  Every time WeeWX stores
+is then the console's, and WeeWX compares it with the computer's own: a console that is 20
+seconds fast has every reading stored under a time 20 seconds too late, and each archive
+record turned away, as one from the future, until the next download.  The usual way is for
+both to keep network time.  WeeWX's `Clock error` line gives the difference at every clock
+check ([An advantage console](clock.md#an-advantage-console)).
+
+What `type = advantage` changes:
 
 - **Every LOOP packet carries the console's time,** and the driver uses it as it arrives.
   WeeWX therefore counts each packet in the archive period the console counted its readings
@@ -333,6 +340,84 @@ so (a console that was asleep is reported as one that did not answer, with the s
 advice); nothing has been written to the console.  Use `type = ethernet` for those.  A
 console that says protocol 2 or later is followed by one more line when `weewx.conf` sets
 `loop_request`, which says it is not used for the LOOP packets weewxd reads from it.
+
+## A second console
+
+With `type = advantage`, `weewx.conf` may name a second advantage console (3.5).  WeeWX reads
+it while the first does not answer, so that live data does not stand still, and goes back to
+the first by itself:
+
+```
+[VantageNext]
+    type = advantage
+    host = console1.example.com
+    second_host = console2.example.com
+```
+
+A second console stands where it hears the same transmitters as the first.  Both stamp their
+LOOP packets with the same even seconds and keep ten minutes of them, and both make the same
+archive records, so the driver asks either one for what follows the last packet it received.
+
+**The two consoles' clocks must be closely in step** with each other, as each must be with this
+computer's ([An advantage console](#an-advantage-console)).  The time on each LOOP packet and
+record is what ties the two together.  A second console whose clock is more than a second from
+the first's is not used, and the log says so; live data then stands still while the first is
+away, as it does with one console.
+
+When WeeWX starts and the first console answers, the driver connects to the second once and
+says whether it can be used, so look for the line after naming one:
+
+```
+INFO user.vantagenext: The second console, console2.example.com, answers, and is read when the first, console1.example.com, does not.
+```
+
+**When it changes.**  A console that closes its connection is tried again at once and after
+five seconds.  If it is back by then, as it is after an upgrade, nothing changes.  If not, the
+second is read from there, about five seconds after the first was lost, or six or seven when
+the first console's computer no longer answers at all.  A console that goes silent is given up
+after one read timeout, five seconds.  So is one that still answers and sends no data.
+
+**When it goes back.**  Once a minute, between two LOOP packets, the driver asks the first
+console for its last minute of packets.  When it has the whole minute, the driver reads the
+first again.  So it is back one to two minutes after the first console is.
+
+**What is left out.**  The second console's inside temperature and humidity are another
+room's, and the battery voltage and the UPS values it sends are those of the UPS it runs from.
+While it is read, `inTemp`, `inHumidity`, `insideAlarm`, `consBatteryVoltage`, `upsRuntime`,
+`upsCharge` and `upsOnBattery` are not in the LOOP packets, and the first two not in the
+archive records.  WeeWX fills the record of an interval the two consoles share from the first
+one's packets.  Set `second_inside = true` to use the second console's values instead.
+
+If your `[StdCalibrate]` section copies an inside reading to another name, as
+`extraTemp3 = inTemp` does, there is nothing to copy while the second console is read.  Copy it
+to a name the console does not send: a name it does send, such as `extraTemp2` at a station
+with two extra temperature stations, then holds that station's reading.
+
+**Rain.**  Each console counts the day's rain for itself, so the first LOOP packet after a
+change carries no rain.  The archive record has what fell.
+
+**Archive records.**  They come from whichever console is read.  One case waits for the first:
+if the second console's records begin after the last one WeeWX stored, WeeWX could not go back
+for the earlier ones once it had those.  So none are taken until the first console returns,
+for up to twelve hours, and the log says so.
+
+**What the two must have alike.**  The driver cannot correct these:
+
+- the time, as above;
+- the archive interval.  A second console with another one is not used, and the log says so,
+  since records of two lengths would count the same rain twice;
+- the transmitters listened to, the calibration offsets, the barometer correction, the wind
+  cup, the latitude, longitude and elevation, the time zone, whether records hold average or
+  final temperatures, and the start of the rain year;
+- the totals of the month and the year, rain and ET, if a page of yours shows those the LOOP
+  packets carry.  Each console counts them from the day it was set up.
+
+Name each console as the other's peer too, so that each fills what the other missed while it
+was stopped.  The second must speak protocol 4 or later.
+
+`weectl device` never reads the second console, and changes settings on the first alone.  If
+both consoles are away when WeeWX starts, it does what it does with one: it stops, unless
+`loop_on_init` is set in `weewx.conf`.
 
 ## What the installer writes
 

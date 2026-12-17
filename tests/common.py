@@ -372,6 +372,15 @@ class ScriptedAdvantage(ScriptedWrapper):
     loop_fields_logged = False
     loop_ups_logged = False
     frame_size = vantagenext.AdvantageWrapper.frame_size
+    loop_mask = vantagenext.AdvantageWrapper.loop_mask
+    received = vantagenext.AdvantageWrapper.received
+    look = vantagenext.AdvantageWrapper.look
+    ask_again = vantagenext.AdvantageWrapper.ask_again
+    reading = vantagenext.AdvantageWrapper.reading
+    on_second = vantagenext.AdvantageWrapper.on_second
+    rain_bucket = vantagenext.AdvantageWrapper.rain_bucket
+    left_out = vantagenext.AdvantageWrapper.left_out
+    named = vantagenext.AdvantageWrapper.named
     send_command = vantagenext.AdvantageWrapper.send_command
     send_data = vantagenext.AdvantageWrapper.send_data
     _command_reply = vantagenext.AdvantageWrapper._command_reply

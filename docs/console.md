@@ -164,7 +164,9 @@ its own data and keeps its own clock:
   and UV finer.  No record carries a UPS value, protocol 7's included.
 
 Every other option sends the same Davis commands as to any console.  What differs is whose
-setting it changes.
+setting it changes.  With a second console named ([A second
+console](installation.md#a-second-console)), that is always the first: `weectl device` never
+connects to the second.
 
 **A setting belongs to the console, and every host on that console gets the change.**  An
 advantage console serves several WeeWX hosts at once, each connection independently of the

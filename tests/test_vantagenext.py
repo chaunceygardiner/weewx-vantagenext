@@ -1078,6 +1078,9 @@ class _ReopenPort:
         if self.clock is not None:
             self.clock.now += secs
 
+    def batches_failed(self):
+        pass
+
     def closePort(self):
         self.calls.append('close')
         self._take(self.close_secs)

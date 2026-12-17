@@ -344,6 +344,26 @@ driver again.  If the console answers by then, the driver catches up from the co
 archive; if it does not, WeeWX stops, unless `loop_on_init` is set in weewx.conf or something
 else restarts it.
 
+**With a second console named, it is read meanwhile** ([A second
+console](installation.md#a-second-console)).  A read that times out is then not tried again on
+the same connection: the driver gives the connection up and tries the other console.  A connect
+and the console's answer to who it is have a second and a half together, in place of the read
+timeout.  The lines name the console, and each is written at most once a minute until data
+comes:
+
+```
+ERROR user.vantagenext: Lost the connection to the console console1 (the console closed it).
+ERROR user.vantagenext: Could not open a new connection: console1 port 22222: [Errno 111] Connection refused.
+INFO user.vantagenext: Advantage console console2: version 0.2, protocol 7.
+ERROR user.vantagenext: Reading the second console, console2: the first, console1, has been in trouble for 7 s (console1 port 22222: timed out).
+INFO user.vantagenext: Advantage console console1: version 0.2, protocol 7.
+INFO user.vantagenext: Reading the first console, console1, again, after 181 s on the second.
+```
+
+When the network both consoles are on goes down, as for an update of its switches, live data
+stands still until it is back, and the driver tries both all the while.  The consoles go on
+listening, so up to ten minutes of LOOP packets then arrive at once, and every archive record.
+
 ```
 ERROR user.vantagenext: Lost the connection to the console (the console closed it).
 ERROR user.vantagenext: LOOP try #1; error: Expected 256 characters; got zero instead

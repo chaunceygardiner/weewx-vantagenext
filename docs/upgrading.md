@@ -55,7 +55,9 @@ Nothing else to change.  For every station:
   `weewx.conf` is raised to 5 and the log says so at startup; the line can be deleted.
 
 3.5 also adds a third connection type, `type = advantage`, for an advantage console
-([An advantage console](installation.md#an-advantage-console)).
+([An advantage console](installation.md#an-advantage-console)), and with it a second console
+that is read while the first does not answer ([A second
+console](installation.md#a-second-console)).
 
 ## To 3.4
 

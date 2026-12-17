@@ -117,6 +117,8 @@ DEFAULTS_IN_WORDS = {
     # vp_dict['port'] and vp_dict['host'] are bare subscripts: no fallback.
     'port': 'none',
     'host': 'none',
+    # Left out, there is no second console.
+    'second_host': 'none',
     # Left out, the ISS is read from the console's transmitter table.
     'iss_id': 'read from the console',
     # type is read as vp_dict.get('type', vp_dict.get('connection_type',
@@ -149,7 +151,10 @@ class TestOptions:
                 if option != 'type':
                     assert code[option] is None, '%s has grown a default; say what it is' % option
                 continue
-            assert float(shown) == float(code[option]), option
+            if isinstance(code[option], bool):
+                assert shown == str(code[option]), option
+            else:
+                assert float(shown) == float(code[option]), option
             checked += 1
         assert checked >= 9, checked
 

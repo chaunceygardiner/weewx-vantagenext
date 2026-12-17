@@ -40,7 +40,8 @@ Eight options that are rarely changed are not written at all (3.0) — `baudrate
 `tcp_port`, `tcp_send_delay`, `timeout`, `wait_before_retry`, `command_delay`, `max_tries`
 and `model_type`.  An option that is not in your `weewx.conf` behaves exactly as if it were
 commented out; add the line to set it.  A station installed before 3.0 has them, live or
-commented, and they go on working as they did.
+commented, and they go on working as they did.  Nor are the three that name a second
+advantage console written (3.5): `second_host`, `second_tcp_port` and `second_inside`.
 
 ## The options
 
@@ -51,6 +52,9 @@ commented, and they go on working as they did.
 | `host` | none | The console's IP address or hostname.  Required when `type = ethernet` or `type = advantage`. |
 | `baudrate` | `19200` | Serial baud rate.  It must match the console's own setting. |
 | `tcp_port` | `22222` | TCP port, when `type = ethernet` or `type = advantage`. |
+| `second_host` | none | The IP address or hostname of a second advantage console, which WeeWX reads while the first, the one `host` names, does not answer (3.5).  For `type = advantage` only.  See [A second console](installation.md#a-second-console). |
+| `second_tcp_port` | `22222` | The second console's TCP port (3.5). |
+| `second_inside` | `False` | Whether to use the second console's own inside temperature and humidity, and its UPS's values, while it is read (3.5).  Left `False`, they are left out: it stands in another room. |
 | `tcp_send_delay` | `0.5` | Seconds to wait after each write to a WeatherLinkIP, to let it process the command.  For `type = ethernet` only: with `type = advantage` there is no wait, and a `tcp_send_delay` left in `weewx.conf` is not used, which the log says at startup. |
 | `loop_request` | `1` | The LOOP packets to ask for: `1` = LOOP1, `2` = LOOP2, `3` = both, alternating.  Any other value stops the driver at startup with an error that says so (3.5).  Not used for the LOOP packets of an advantage console that speaks protocol 2, whose every packet has both (see [An advantage console](installation.md#an-advantage-console)). |
 | `iss_id` | read from the console | The transmitter id of the ISS.  See [below](#iss_id). |
