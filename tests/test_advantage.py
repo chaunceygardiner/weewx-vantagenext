@@ -3847,7 +3847,7 @@ class TestProtocol5Records:
         ((595, 345, DASH, 400), ('UV', 'highUV')),                 # radiation's high
         ((595, DASH, 633, 400), ('radiation', 'highRadiation')),   # UV's mean
         ((595, 345, 633, DASH), ('radiation', 'highRadiation')),   # UV's high
-        ((595, DASH, 633, DASH), ('radiation', 'highRadiation')),  # today: no UV yet
+        ((595, DASH, 633, DASH), ('radiation', 'highRadiation')),  # no finer UV
         ((DASH, 345, 633, DASH), ()),                              # half of each pair
         ((595, DASH, DASH, 400), ()),
     ])
@@ -3996,7 +3996,7 @@ class TestProtocol5Frames:
         return station, list(station.protocol.loop_batch(len(frames)))
 
     def test_the_specifications_bytes(self):
-        # A packet whose radiation count is 34: 59.8 W/m2; no UV yet.
+        # A packet whose radiation count is 34: 59.8 W/m2; no finer UV.
         built = make_frame_5(make_loop1(), make_loop2(), SPEC_LOOP_BLOCK, 598, DASH, ADV_E)
         assert len(built) == 260 and built[250:254] == bytes.fromhex('5602FF7F')
         assert built[254:258] == bytes.fromhex('C09EF96A') and crc16(built) == 0

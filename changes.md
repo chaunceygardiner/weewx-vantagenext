@@ -112,8 +112,7 @@
   converted once, where a Davis console rounds every reading to a whole W/m²
   and then rounds their mean again; so weak light that a Davis console shows
   as 0 reads 1.8 or 3.5 W/m².  Where the console has no finer value for a
-  sensor the Davis value is kept, as for UV until the console serves it
-  finer.  Values the console's rules do not allow are not used and are
+  sensor the Davis value is kept.  Values the console's rules do not allow are not used and are
   logged (`ADVDMP: the record stamped ... has a means block ...`, and once
   for a connection `LOOP: the frame stamped ... has a radiation and a UV
   ...`).  A console that says 4 or less is read as before.

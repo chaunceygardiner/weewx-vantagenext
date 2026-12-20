@@ -525,8 +525,8 @@ as `STEERING, from whole-second readings (ethernet)`.
 
 ## An advantage console
 
-An advantage console read with `type = advantage` (3.5) keeps its own clock from the network,
-as the computer running WeeWX does, and stamps every LOOP packet and archive record with it.
+An advantage console read with `type = advantage` (3.5) keeps its own clock, and stamps every
+LOOP packet and archive record with it.
 There is no drift to learn and no midnight jump: the driver steers nothing, sets nothing and
 keeps no `clock.json`.  (With `type = ethernet` the same console is a Davis console to the
 driver, and its clock is kept as [a WeatherLinkIP's](#a-weatherlinkip) is.)

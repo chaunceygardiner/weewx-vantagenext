@@ -606,8 +606,7 @@ class TestAdvantage:
     def test_protocol_5_through_the_engine(self, monkeypatch, tmp_path):
         # A console that says 5: the catch-up lands 150-byte records with
         # the finer radiation mean stored in place of the Davis 60, and the
-        # Davis UV where the block's UV is a dash (as it is until the console
-        # serves UV finer).  The second record has no finer values: the Davis
+        # Davis UV where the block's UV is a dash.  The second record has no finer values: the Davis
         # ones.  The finer high reaches the services; WeeWX's schema has no
         # column for it.  LOOP is asked for with 36, and its packets carry
         # the finer radiation.

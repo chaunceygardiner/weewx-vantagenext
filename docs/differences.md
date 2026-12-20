@@ -15,7 +15,7 @@ description: Everything weewx-vantagenext does differently from the Vantage driv
 
 VantageNext began as a copy of WeeWX's Vantage driver and is kept comparable with it, line
 for line, so that fixes can travel in both directions.  This page is the whole list of
-where the two differ.  "The built-in driver" means the one in WeeWX 5.5 and 5.6, which are
+where the two differ.  "The built-in driver" means the one in WeeWX 5.5.1 to 5.6, which are
 the same file.
 
 Anything not listed here is the same: the LOOP and archive decoding, bar the fields in the
@@ -30,6 +30,7 @@ decoding table below, the hardware catch-up, the units, the observation names.
 | **Daylight-saving time changes** | No special handling. | The clock is not set, and misread times are corrected, inside a window around each change.  See [Daylight-saving time changes](dst.md). |
 | **A truncated LOOP packet** (serial and USB) | Counts against the batch; enough errors and the error reaches WeeWX, which restarts the driver after 60 seconds. | The batch is dropped and a new one started at once.  See [Read errors and recovery](recovery.md). |
 | **LOOP errors generally** | Eventually raised to WeeWX, which restarts the driver after 60 seconds; the restart is what opens a dead port again, and a port that is not back by then stops WeeWX unless `loop_on_init` is set. | Retried inside the driver, indefinitely.  After five failed batches in a row the driver closes the port and opens it again itself, so a dropped WeatherLinkIP connection or a USB adapter that came back as a new device is recovered without a restart (3.2); a port that will not open is tried every five seconds until it does (3.4).  See [Read errors and recovery](recovery.md#any-other-error). |
+| **A console with a corrupt archive memory** | Since 5.5.1, says so: two ERROR lines when a catch-up ends more than a page of records short of what the console promised. | Stores the same records and ends the catch-up at the same place, with no line. |
 | **Serial port not ready at startup** | Fails. | Waits five seconds and tries once more. |
 | **Finding the ISS when `iss_id` is not set** | Considers every channel — and an unconfigured channel's type reads as "iss", so a free channel below the real ISS can win, and `rxCheckPercent` is gauged against the wrong transmitter. | Considers only channels the console is listening to, and logs the result. |
 | **Rain in a LOOP packet** | Day-rain subtraction, inline. | `weewx.wxformulas.calculate_delta`; a momentary dashed day-rain value neither crashes the driver nor loses rain. |
@@ -45,6 +46,7 @@ decoding table below, the hardware catch-up, the units, the observation names.
 |---|---|---|
 | **LOOP2 dewpoint, heat index, wind chill, THSW** | Any value whose low byte is 255 is treated as missing, so a real reading of −1 °F is dropped. | Only the documented dash value is missing (2.2). |
 | **LOOP2 wind averages and gust** | A console with no ISS set up sends 0x7FFF for the two- and ten-minute averages and 0xFFFF for the ten-minute gust's direction, and goes on sending them after it finds the ISS, the averages for about a minute and the direction briefly: they decode as 3,276.7 mph and 65,535°.  A gust sent as 0xFFFF decodes as 65,535 mph. | All of them are missing, as is the 0x00FF gust such a console sends (3.5; a 0xFFFF gust since 2.2). |
+| **Sunrise and sunset** (LOOP packets) | A console sends 65535 for one the day does not have, where the sun does not rise or does not set, and it is reported as a time 27 days later. | Missing (3.5).  So are both from an advantage console whose latitude and longitude are not entered. |
 | **Wind direction** (LOOP packets and archive records) | In a LOOP packet only 0 and 0x7FFF are missing, and any other value is reported, up to 65,535°; in an archive record only 0xFF is missing, and any other byte past the 16 compass points is reported as 360° to 5,715°. | Anything outside 1–360 in a LOOP packet, or outside the 16 compass points in a record, is missing (3.5). |
 
 ## `weectl device`

@@ -344,6 +344,21 @@ driver again.  If the console answers by then, the driver catches up from the co
 archive; if it does not, WeeWX stops, unless `loop_on_init` is set in weewx.conf or something
 else restarts it.
 
+```
+ERROR user.vantagenext: Lost the connection to the console (the console closed it).
+ERROR user.vantagenext: LOOP try #1; error: Expected 256 characters; got zero instead
+INFO user.vantagenext: genLoopPackets: Error: Expected 256 characters; got zero instead. (try 1)
+ERROR user.vantagenext: Could not open a new connection: [Errno 111] Connection refused.
+INFO user.vantagenext: Advantage console console1: version 0.2, protocol 3.
+```
+
+That is a restart the console finished within about fifteen seconds.  A longer one adds the
+lines of a console that does not answer: each wake-up tries the connection `max_tries` times,
+five seconds apart, and then logs `Unable to wake up Vantage console`, and after five batches
+have failed that way the driver closes the port and opens it again, as
+[for any console](#any-other-error).  With this type those lines, between a
+`Lost the connection` and an `Advantage console ...`, are the restart and not a fault.
+
 **With a second console named, it is read meanwhile** ([A second
 console](installation.md#a-second-console)).  A read that times out is then not tried again on
 the same connection: the driver gives the connection up and tries the other console.  A connect
@@ -363,21 +378,6 @@ INFO user.vantagenext: Reading the first console, console1, again, after 181 s o
 When the network both consoles are on goes down, as for an update of its switches, live data
 stands still until it is back, and the driver tries both all the while.  The consoles go on
 listening, so up to ten minutes of LOOP packets then arrive at once, and every archive record.
-
-```
-ERROR user.vantagenext: Lost the connection to the console (the console closed it).
-ERROR user.vantagenext: LOOP try #1; error: Expected 256 characters; got zero instead
-INFO user.vantagenext: genLoopPackets: Error: Expected 256 characters; got zero instead. (try 1)
-ERROR user.vantagenext: Could not open a new connection: [Errno 111] Connection refused.
-INFO user.vantagenext: Advantage console console1: version 0.2, protocol 3.
-```
-
-That is a restart the console finished within about fifteen seconds.  A longer one adds the
-lines of a console that does not answer: each wake-up tries the connection `max_tries` times,
-five seconds apart, and then logs `Unable to wake up Vantage console`, and after five batches
-have failed that way the driver closes the port and opens it again, as
-[for any console](#any-other-error).  With this type those lines, between a
-`Lost the connection` and an `Advantage console ...`, are the restart and not a fault.
 
 The console has no silence at midnight, and the `LOOP gap` line is not logged for it.
 

@@ -47,6 +47,11 @@ Nothing else to change.  For every station:
   its direction that used to be reported as 3,276.7 mph, 255 mph and 65,535°.  A wind
   direction outside 1–360 in a LOOP packet, or outside the 16 compass points in an archive
   record, is missing too.  See [Differences from the built-in driver](differences.md).
+- **A sunrise or a sunset the day does not have,** near the poles, is now missing from LOOP
+  packets, where it was reported as a time 27 days later.
+- **A `weectl device` action that fails** ends in one line and exit status 1, where it ended in
+  a Python traceback ([When the console does not accept a
+  command](console.md#when-the-console-does-not-accept-a-command)).
 - **A reopen of the port** does not begin sooner than five seconds after the last one
   succeeded ([Any other error](recovery.md#any-other-error)).
 - **No read waits less than five seconds for the console**, where the least was 4.5: a

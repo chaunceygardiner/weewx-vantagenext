@@ -18,9 +18,9 @@ setting it, and can select the Davis sonic anemometer.
 
 VantageNext is an opinionated fork of the Vantage driver that ships with WeeWX, for the
 Davis VantagePro, VantagePro2 and VantageVue.  It is maintained for — and runs around the
-clock at — the author's site, [www.paloaltoweather.com](https://www.paloaltoweather.com/),
-on seven consoles.  It is one file, `vantagenext.py`, and it is selected the way any WeeWX
-driver is: `station_type = VantageNext`.
+clock at — the author's site, [www.paloaltoweather.com](https://www.paloaltoweather.com/).
+It is one file, `vantagenext.py`, and it is selected the way any WeeWX driver is:
+`station_type = VantageNext`.
 
 Everything the built-in driver does, this one does the same way: the same LOOP and archive
 data, the same hardware catch-up at startup, the same `weectl device` options (with
