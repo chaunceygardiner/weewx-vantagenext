@@ -6756,8 +6756,11 @@ _loop_map = {
     'soilTemp4'       : lambda p, k: float(p[k] - 90) if p[k] != 0xff else None,
     'stormRain'       : _decode_rain,
     'stormStart'      : _loop_date,
-    'sunrise'         : lambda p, k: 3600 * (p[k] // 100) + 60 * (p[k] % 100),
-    'sunset'          : lambda p, k: 3600 * (p[k] // 100) + 60 * (p[k] % 100),
+    # Sunrise and sunset are hours * 100 + minutes.  A console sends 0xFFFF for
+    # one the day does not have, near the poles, and an advantage console for
+    # both until its latitude and longitude are entered.
+    'sunrise'         : lambda p, k: 3600 * (p[k] // 100) + 60 * (p[k] % 100) if p[k] != 0xffff else None,
+    'sunset'          : lambda p, k: 3600 * (p[k] // 100) + 60 * (p[k] % 100) if p[k] != 0xffff else None,
     'THSW'            : lambda p, k: float(p[k]) if p[k] != 255 else None,
     'trendIcon'       : lambda p, k: p[k],
     'txBatteryStatus' : lambda p, k: int(p[k]),

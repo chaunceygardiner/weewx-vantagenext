@@ -1377,6 +1377,13 @@ class TestLoop:
         assert got['sunrise'] == yesterday + 6 * 3600 + 41 * 60
         assert got['sunset'] == yesterday + 17 * 3600 + 2 * 60
 
+    def test_a_frame_for_a_day_with_no_sunrise_or_sunset_has_neither(self):
+        epoch = self.E + 4
+        station = station_on([WAKE, ACK, make_frame(make_loop1(outTemp=712, sunrise=0xffff, sunset=0xffff), epoch)])
+        got = next(station.protocol.loop_batch(1))
+        assert got['dateTime'] == epoch and got['outTemp'] == pytest.approx(71.2)
+        assert 'sunrise' not in got and 'sunset' not in got
+
     def test_the_frame_stamped_midnight_is_the_last_of_the_day_before(self):
         # The console makes the frame for local midnight before it works out
         # the new day's sunrise and sunset: the 06:41 in it is yesterday's.

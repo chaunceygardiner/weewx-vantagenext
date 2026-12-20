@@ -448,6 +448,22 @@ class TestUnpackLoopPacket:
         assert pkt['sunrise'] == start_of_day + 5 * 3600 + 45 * 60
         assert pkt['sunset'] == start_of_day + 20 * 3600 + 1 * 60
 
+    def test_a_sunrise_or_sunset_the_day_does_not_have_is_left_out(self):
+        # A console sends 0xFFFF for it, where the sun does not rise or does
+        # not set that day; either can be missing without the other.  00:00 is
+        # a time.
+        station = bare_station()
+        pkt = station._unpackLoopPacket(make_loop1(sunrise=0xffff, sunset=0xffff, outTemp=125)[:95])
+        assert 'sunrise' not in pkt and 'sunset' not in pkt
+        assert pkt['outTemp'] == pytest.approx(12.5)
+        pkt = station._unpackLoopPacket(make_loop1(sunrise=1158, sunset=0xffff)[:95])
+        start_of_day = vantagenext.startOfDay(pkt['dateTime'])
+        assert pkt['sunrise'] == start_of_day + 11 * 3600 + 58 * 60
+        assert 'sunset' not in pkt
+        pkt = station._unpackLoopPacket(make_loop1(sunrise=0xffff, sunset=0)[:95])
+        assert 'sunrise' not in pkt
+        assert pkt['sunset'] == vantagenext.startOfDay(pkt['dateTime'])
+
     def test_unknown_packet_type_raises(self):
         station = bare_station()
         buf = bytearray(make_loop1()[:95])

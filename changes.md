@@ -195,6 +195,10 @@
   period's running gust.  The built-in driver does the same.  Archive records
   were not affected under hardware record generation: their gust is the
   console's.
+- Sunrise and sunset are left out of a LOOP packet when the console has none
+  for the day, where the sun does not rise or does not set, or, with an
+  advantage console, until its latitude and longitude are entered.  A console
+  sends 65535 for it, which came out as a time 27 days later.
 
 ## 3.4 2026-11-15
 - The driver logs every option it reads at startup, with the value it uses and
