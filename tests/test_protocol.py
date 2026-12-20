@@ -26,7 +26,7 @@ import pytest
 
 from common import (ACK, BASE_DT, WAKE, ClockConsole, FakeClock, ScriptedWrapper, archive_page,
                     SteeredConsole, archive_record_at, bare_station, clock_station,
-                    dmpaft_reads, eeprom_reads, setup_reads, with_crc)
+                    dmpaft_reads, eeprom_reads, make_archive_b, setup_reads, with_crc)
 
 import vantagenext
 from vantagenext import VantageNext, VantageNextConfigurator
@@ -214,7 +214,9 @@ class TestGenDavisArchiveRecords:
         slots = [old] * start_index + good + [old] * (10 - start_index - returned)
         pages = [archive_page(n, [archive_record_at(t) for t in slots[5 * n:5 * n + 5]])
                  for n in range(2)]
-        station = bare_station(archive_interval_=300)
+        # A day after the records: the download stopped far short of the present.
+        station = bare_station(archive_interval_=300,
+                               _now=lambda: BASE_DT.timestamp() + 86400)
         # Only the pages up to the old record are asked for.
         wanted = (start_index + returned) // 5 + 1
         station.port = ScriptedWrapper(dmpaft_reads(npages, start_index, pages[:wanted]))
@@ -228,6 +230,96 @@ class TestGenDavisArchiveRecords:
                       'moved back, or one that replaced another, can look the same.  For how to '
                       'fix it, see https://github.com/weewx/weewx/wiki/Troubleshooting-the-Davis-Vantage-'
                       'station#corrupt-station-memory')] if said else [])
+
+    CORRUPT_LINES = 2
+
+    def test_a_page_more_than_the_logger_holds_reaching_the_present_is_not_reported(
+            self, caplog):
+        # An Envoy's download at 09:20:15 on 2026-12-20, its logger sound: asked for the records
+        # after 09:15, it promised 513 pages from index 4 (2561 records, one more page than it
+        # holds), sent the 09:20 record, then its oldest.  Nothing was missing.
+        newest = BASE_DT + datetime.timedelta(minutes=5)
+        oldest = BASE_DT - datetime.timedelta(days=8, hours=21)
+        pages = [archive_page(0, [archive_record_at(oldest)] * 4 + [archive_record_at(newest)]),
+                 archive_page(1, [archive_record_at(oldest)] * 5)]
+        station = bare_station(archive_interval_=300,
+                               _now=lambda: newest.timestamp() + 15)
+        station.port = ScriptedWrapper(dmpaft_reads(513, 4, pages))
+        with caplog.at_level(logging.INFO):
+            records = list(station.genDavisArchiveRecords(int(BASE_DT.timestamp())))
+        assert [r['dateTime'] for r in records] == [int(newest.timestamp())]
+        assert caplog.records == []
+
+    @pytest.mark.parametrize('age, said', [
+        (315, False),     # the first download after the record that is not there
+        (450, False),     # between one interval and two
+        (600, False),
+        (601, True),
+        (615, True),      # the next download: a record is missing
+    ])
+    def test_corrupt_memory_is_reported_once_records_are_missing(self, age, said, caplog):
+        # The slot after the newest record stored holds an old stamp, so nothing comes.
+        since_ts = int(BASE_DT.timestamp())
+        old = BASE_DT - datetime.timedelta(days=3)
+        station = bare_station(archive_interval_=300, _now=lambda: since_ts + age)
+        station.port = ScriptedWrapper(dmpaft_reads(512, 0, [
+            archive_page(0, [archive_record_at(old)] * 5)]))
+        with caplog.at_level(logging.INFO):
+            assert list(station.genDavisArchiveRecords(since_ts)) == []
+        assert len([r for r in caplog.records if r.levelname == 'ERROR']) == (
+            self.CORRUPT_LINES if said else 0)
+
+    @pytest.mark.parametrize('gap, said', [
+        (300, False),     # the record after the time asked for
+        (600, False),
+        (601, True),
+        (3 * 3600, True),  # three hours of records the console no longer has
+    ])
+    def test_records_missing_after_the_time_asked_for_are_reported(self, gap, said, caplog):
+        # The console sends the present, but its first record is long after the time asked for.
+        newest = BASE_DT
+        oldest = BASE_DT - datetime.timedelta(days=8, hours=21)
+        pages = [archive_page(0, [archive_record_at(oldest)] * 4 + [archive_record_at(newest)]),
+                 archive_page(1, [archive_record_at(oldest)] * 5)]
+        station = bare_station(archive_interval_=300, _now=lambda: newest.timestamp() + 15)
+        station.port = ScriptedWrapper(dmpaft_reads(513, 4, pages))
+        with caplog.at_level(logging.INFO):
+            records = list(station.genDavisArchiveRecords(int(newest.timestamp()) - gap))
+        assert [r['dateTime'] for r in records] == [int(newest.timestamp())]
+        assert len([r for r in caplog.records if r.levelname == 'ERROR']) == (
+            self.CORRUPT_LINES if said else 0)
+
+    def test_a_first_record_with_no_time_is_reported_when_all_records_are_asked_for(
+            self, caplog, monkeypatch):
+        # A slot whose date the clock cannot hold has no time, and with no time asked for
+        # there is no present to have reached.
+        unreadable = make_archive_b(date_stamp=0xFFFE, time_stamp=1400)
+        real = vantagenext._archive_datetime
+        monkeypatch.setattr(vantagenext, '_archive_datetime',
+                            lambda d, t: None if d == 0xFFFE else real(d, t))
+        station = bare_station(archive_interval_=300, _now=lambda: BASE_DT.timestamp())
+        station.port = ScriptedWrapper(dmpaft_reads(512, 0, [archive_page(0, [unreadable] * 5)]))
+        with caplog.at_level(logging.INFO):
+            assert list(station.genDavisArchiveRecords(None)) == []
+        assert len([r for r in caplog.records if r.levelname == 'ERROR']) == self.CORRUPT_LINES
+
+    def test_the_present_is_measured_when_the_console_is_asked(self, caplog):
+        # The download takes a long time: once the pages have come, the host's clock is an hour
+        # on, but the console promised only what it held when asked, and the newest of that came.
+        newest = BASE_DT
+        old = BASE_DT - datetime.timedelta(days=3)
+        pages = [archive_page(0, [archive_record_at(old)] * 4 + [archive_record_at(newest)]),
+                 archive_page(1, [archive_record_at(old)] * 5)]
+        port = ScriptedWrapper(dmpaft_reads(512, 4, pages))
+        # The host's time follows the download: 15 s after the record while both pages are
+        # still to be read, an hour after it from then on.
+        station = bare_station(archive_interval_=300, port=port,
+                               _now=lambda: newest.timestamp() + (
+                                   15 if len(port.reads) >= len(pages) else 3600))
+        with caplog.at_level(logging.INFO):
+            assert len(list(station.genDavisArchiveRecords(int(newest.timestamp()) - 300))) == 1
+        assert port.reads == []
+        assert caplog.records == []
 
     def test_a_logger_just_cleared_is_not_called_corrupt(self, caplog):
         # An unused slot ends the download, however much was promised.

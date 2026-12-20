@@ -202,11 +202,15 @@
   console's.
 - A Davis console whose archive memory is corrupt is reported: when an archive
   download ends with more than five of the records the console promised still
-  to come, two ERROR lines say so and where to find how to fix it (`Logger
+  to come and records are missing (the newest record received is more than two
+  archive intervals old, or the first more than two after the last record
+  WeeWX had), two ERROR lines say so and where to find how to fix it (`Logger
   promised ... archive records, but returned ...`).  A console whose clock was
-  moved back, or one that replaced another, can look the same, and the line
-  says so.  The records stored are the same.  Taken from WeeWX's built-in
-  driver, which has it since 5.5.1.
+  moved back, or one that replaced another while WeeWX was stopped, can look
+  the same, and the line says so.  The records stored are the same.  Taken
+  from WeeWX's built-in driver, which has it since 5.5.1 without the second
+  condition, and so also logs it when a sound console promises a page more
+  than it holds and then sends every record up to the present.
 - Sunrise and sunset are left out of a LOOP packet when the console has none
   for the day, where the sun does not rise or does not set, or, with an
   advantage console, until its latitude and longitude are entered.  A console

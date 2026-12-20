@@ -3380,9 +3380,13 @@ class VantageNext(weewx.drivers.AbstractDevice):
 
         # Save the last good time:
         _last_good_ts = since_ts if since_ts else 0
+        _first_ts = None
 
         # Get the starting page and index. First, wake up the console...
         self.port.wakeup_console(self.max_tries)
+        # The host's time when the console is asked: the records it promises are those it holds
+        # now, so the present they reach is measured from here, not from the end of the download.
+        _asked_ts = self._now()
         # ... request a dump...
         self.port.send_data(b'DMPAFT\n')
         # ... from the designated date (allow only one try because that's all the console allows):
@@ -3433,8 +3437,20 @@ class VantageNext(weewx.drivers.AbstractDevice):
                     # But if that happens while more than a page of the promised records
                     # is still outstanding, the console was describing data it does not
                     # actually hold. Up to a page can be left over legitimately, because
-                    # the wrap-around lands somewhere inside the final page.
-                    if _expected - _returned > 5:
+                    # the wrap-around lands somewhere inside the final page.  And only if
+                    # records are missing at either end: a sound console promises a page
+                    # more than it holds once in a while (513 pages, at the 09:20 download of
+                    # 2026-12-20 on an Envoy, its newest record sent before the old one), and
+                    # a download that runs from the time asked for to the present lost
+                    # nothing.  Two archive intervals: whenever a sound console is asked, its
+                    # newest record is at most one old, and the record after the time asked
+                    # for at most one later; the second allows for the console's clock and
+                    # its delay in writing a record.
+                    _bar = 2 * self.archive_interval_
+                    if _expected - _returned > 5 \
+                            and (_last_good_ts < _asked_ts - _bar
+                                 or (since_ts and _first_ts is not None
+                                     and _first_ts > since_ts + _bar)):
                         log.error("Logger promised %d archive records, but returned %d "
                                   "before its timestamps went backwards.",
                                   _expected, _returned)
@@ -3449,6 +3465,8 @@ class VantageNext(weewx.drivers.AbstractDevice):
                     return
                 # Set the last time to the current time, and yield the packet
                 _last_good_ts = _record['dateTime']
+                if _first_ts is None:
+                    _first_ts = _last_good_ts
                 _returned += 1
                 yield _record
 
