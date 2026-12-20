@@ -169,12 +169,15 @@ time:
     host = console1.example.com
 ```
 
-**The console's clock and this computer's must be closely in step.**  Every time WeeWX stores
-is then the console's, and WeeWX compares it with the computer's own: a console that is 20
-seconds fast has every reading stored under a time 20 seconds too late, and each archive
-record turned away, as one from the future, until the next download.  The usual way is for
-both to keep network time.  WeeWX's `Clock error` line gives the difference at every clock
-check ([An advantage console](clock.md#an-advantage-console)).
+**The console is the one source of time.**  Every time WeeWX stores is the console's, so the
+console's clock must be right: if it is 20 seconds fast, every reading is stored under a time
+20 seconds too late.  A wrong clock on the computer that runs WeeWX does not change those
+times, but keep it right too.  WeeWX turns away an archive
+record that is ahead of its own clock by more than `archive_delay`, and takes it at the next
+download instead: with that computer more than twice `archive_delay` behind the console (30
+seconds, at WeeWX's default), every record is stored one archive interval late, under its own
+time.  The usual way is for both to keep network time.  WeeWX's `Clock error` line gives the difference at every
+clock check ([An advantage console](clock.md#an-advantage-console)).
 
 What `type = advantage` changes:
 
@@ -368,8 +371,7 @@ A second console stands where it hears the same transmitters as the first.  Both
 LOOP packets with the same even seconds and keep ten minutes of them, and both make the same
 archive records, so the driver asks either one for what follows the last packet it received.
 
-**The two consoles' clocks must be closely in step** with each other, as each must be with this
-computer's ([An advantage console](#an-advantage-console)).  The time on each LOOP packet and
+**The two consoles' clocks must be closely in step** with each other.  The time on each LOOP packet and
 record is what ties the two together.  A second console whose clock is more than a second from
 the first's is not used, and the log says so; live data then stands still while the first is
 away, as it does with one console.

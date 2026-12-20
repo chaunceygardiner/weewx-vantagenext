@@ -199,6 +199,45 @@ class TestGenDavisArchiveRecords:
         records = list(station.genDavisArchiveRecords(int(BASE_DT.timestamp()) - 1))
         assert len(records) == 1
 
+    @pytest.mark.parametrize('npages, start_index, returned, said', [
+        (512, 0, 0, True),      # the first record is older than the time asked for
+        (2, 0, 4, True),        # six of ten outstanding: more than a page
+        (2, 0, 5, False),       # five: the wrap can fall anywhere in the last page
+        (2, 0, 9, False),
+        (2, 2, 2, True),        # the records before the starting index were not promised
+        (2, 2, 3, False),
+    ])
+    def test_a_console_far_short_of_what_it_promised_is_reported(
+            self, npages, start_index, returned, said, caplog):
+        good = [BASE_DT + datetime.timedelta(minutes=5 * i) for i in range(returned)]
+        old = BASE_DT - datetime.timedelta(days=3)
+        slots = [old] * start_index + good + [old] * (10 - start_index - returned)
+        pages = [archive_page(n, [archive_record_at(t) for t in slots[5 * n:5 * n + 5]])
+                 for n in range(2)]
+        station = bare_station(archive_interval_=300)
+        # Only the pages up to the old record are asked for.
+        wanted = (start_index + returned) // 5 + 1
+        station.port = ScriptedWrapper(dmpaft_reads(npages, start_index, pages[:wanted]))
+        with caplog.at_level(logging.INFO):
+            records = list(station.genDavisArchiveRecords(int(BASE_DT.timestamp()) - 1))
+        assert [r['dateTime'] for r in records] == [int(t.timestamp()) for t in good]
+        assert [(r.levelname, r.getMessage()) for r in caplog.records] == ([
+            ('ERROR', 'Logger promised %d archive records, but returned %d before its '
+                      'timestamps went backwards.' % (npages * 5 - start_index, returned)),
+            ('ERROR', 'This is what corrupt logger memory looks like; a console whose clock was '
+                      'moved back, or one that replaced another, can look the same.  For how to '
+                      'fix it, see https://github.com/weewx/weewx/wiki/Troubleshooting-the-Davis-Vantage-'
+                      'station#corrupt-station-memory')] if said else [])
+
+    def test_a_logger_just_cleared_is_not_called_corrupt(self, caplog):
+        # An unused slot ends the download, however much was promised.
+        station = bare_station(archive_interval_=300)
+        station.port = ScriptedWrapper(dmpaft_reads(512, 0, [archive_page(0, [
+            archive_record_at(BASE_DT)])]))
+        with caplog.at_level(logging.INFO):
+            assert len(list(station.genDavisArchiveRecords(int(BASE_DT.timestamp()) - 1))) == 1
+        assert caplog.records == []
+
     def test_dst_jump_backwards_tolerated(self):
         # Up to max_dst_jump (2 hours) backwards is NOT a wrap: it's a DST
         # artifact, and the record is kept.

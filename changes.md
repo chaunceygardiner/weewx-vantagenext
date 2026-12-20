@@ -24,8 +24,8 @@
   a restart of up to about a minute (a longer one is raised to WeeWX, as an
   outage of any console is).  Archive records come with their own times, so the repeated
   hour of a fall back is not ambiguous and no time change window is used.  The
-  console keeps its own clock, which must be closely in step with this
-  computer's: the driver steers and sets nothing, WeeWX's
+  console keeps its own clock and is the one source of time:
+  the driver steers and sets nothing, WeeWX's
   `Clock error` line reports the difference at every clock check, and the
   driver warns when the console says its clock is not synchronized and when
   WeeWX asks for a set past `max_drift`.  The console is asked who it is every
@@ -200,6 +200,13 @@
   period's running gust.  The built-in driver does the same.  Archive records
   were not affected under hardware record generation: their gust is the
   console's.
+- A Davis console whose archive memory is corrupt is reported: when an archive
+  download ends with more than five of the records the console promised still
+  to come, two ERROR lines say so and where to find how to fix it (`Logger
+  promised ... archive records, but returned ...`).  A console whose clock was
+  moved back, or one that replaced another, can look the same, and the line
+  says so.  The records stored are the same.  Taken from WeeWX's built-in
+  driver, which has it since 5.5.1.
 - Sunrise and sunset are left out of a LOOP packet when the console has none
   for the day, where the sun does not rise or does not set, or, with an
   advantage console, until its latitude and longitude are entered.  A console

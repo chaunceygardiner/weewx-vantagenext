@@ -538,8 +538,9 @@ logs the difference from the computer's clock as it always has:
 INFO weewx.engine: Clock error is 0.02 seconds (positive is fast)
 ```
 
-That line is the one to watch: every time the driver stores is that clock's, so the two must
-be closely in step.  Two warnings go with it.
+That line is the one to watch.  The console is the one source of time, so a difference means
+that either its clock is wrong, and with it every time stored, or this computer's is, which
+changes none of them.  Two warnings go with it.
 
 The console says with each answer whether its clock is synchronized to its time source.  When
 it is not, the driver says so and still returns the time:
