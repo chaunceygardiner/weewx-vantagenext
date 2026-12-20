@@ -321,6 +321,16 @@ What `type = advantage` changes:
   ordinary one (0 when unknown) and it shows none of the three.  Everything else in the
   packets and records is as with protocol 5.  The driver asks for this from any console
   that says protocol 7 or later; one that says 6 is read as one that says 5.
+- **Every extra station in the archive records, from a console that speaks protocol 8.**  A
+  Davis archive record has room for extra temperatures 1 to 3 and extra humidities 1 and 2.
+  The LOOP packets carry all seven of each, and WeeWX fills a record in from them, but only
+  for the time it was running: a record fetched after an outage had nothing for the other
+  stations.  A protocol 8 console sends the rest in the record too (`extraTemp4` to
+  `extraTemp7`, `extraHumid3` to `extraHumid7`), in tenths, so they are there for every
+  record the console made.  WeeWX's extended schema, the one a new WeeWX 5 station gets, has
+  a column for each.  A station that is not there has no field.  Everything else in the
+  packets and records is as with protocol 7.  The driver asks for this from any console
+  that says protocol 8 or later.
 
 The startup lines differ accordingly:
 

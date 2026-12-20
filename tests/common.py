@@ -280,6 +280,26 @@ def make_record_5(record, block, listened, interval_secs, iss_secs, stations, me
             + means + struct.pack('<I', epoch))
 
 
+def extras_block(extra_temps=(), extra_humids=()):
+    """A protocol 8 extras block: extra temperatures 4 to 7 (tenths of a
+    degree F), then extra humidities 3 to 7 (tenths of a percent), each 2
+    bytes, signed, low byte first; each argument maps a station's number to
+    its value, and one not given is the dash."""
+    extra_temps, extra_humids = dict(extra_temps), dict(extra_humids)
+    assert set(extra_temps) <= set(range(4, 8)) and set(extra_humids) <= set(range(3, 8))
+    return struct.pack('<9h', *([extra_temps.get(n, 0x7fff) for n in range(4, 8)]
+                                + [extra_humids.get(n, 0x7fff) for n in range(3, 8)]))
+
+
+def make_record_8(record, block, listened, interval_secs, iss_secs, stations, means, extras,
+                  epoch):
+    """A protocol 8 archive record: protocol 5's first 146 bytes, the extras
+    block's 18 (extras_block), the epoch."""
+    assert len(extras) == 18
+    return (make_record_5(record, block, listened, interval_secs, iss_secs, stations, means,
+                          epoch)[:146] + extras + struct.pack('<I', epoch))
+
+
 def advdmp_reply(records, more):
     """What follows ADVDMP's ACK: the count (2 bytes, low byte first), the
     more flag, the stamped records, and the CRC of all of it.  Split as the
@@ -369,6 +389,7 @@ class ScriptedAdvantage(ScriptedWrapper):
     wants_protocol_4 = vantagenext.AdvantageWrapper.wants_protocol_4
     wants_protocol_5 = vantagenext.AdvantageWrapper.wants_protocol_5
     wants_protocol_7 = vantagenext.AdvantageWrapper.wants_protocol_7
+    wants_protocol_8 = vantagenext.AdvantageWrapper.wants_protocol_8
     loop_fields_logged = False
     loop_ups_logged = False
     frame_size = vantagenext.AdvantageWrapper.frame_size

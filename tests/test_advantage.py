@@ -36,7 +36,7 @@ from common import (ACK, ADV_E, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrap
                     bare_station, make_block, make_combined_frame, make_frame, make_frame_5,
                     make_frame_7,
                     make_loop1, make_loop2, make_record_2, make_record_3, make_record_4,
-                    make_record_5, make_stamped_record, means_block,
+                    extras_block, make_record_5, make_record_8, make_stamped_record, means_block,
                     reply_reads, setup_reads, waiting_frames, with_crc)
 
 import vantagenext
@@ -2412,14 +2412,14 @@ class TestWeectlDevice:
 
         def reopened():
             console.console_name, console.console_version = 'console1', '1.0'
-            console.console_protocol = 8
+            console.console_protocol = 9
             raise weewx.WeeWxIOError('no answer')
         station.getFirmwareDate = reopened
         out = io.StringIO()
         VantageNextConfigurator.show_info(station, dest=out)
         assert ('      Name:                         console1\n'
                 '      Version:                      1.0\n'
-                '      Protocol:                     8 (this driver speaks 7 to it)\n'
+                '      Protocol:                     9 (this driver speaks 8 to it)\n'
                 ) in out.getvalue()
 
     def test_the_highest_protocol_is_the_newest_the_connection_asks_in(self):
@@ -2434,7 +2434,8 @@ class TestWeectlDevice:
                 == ScriptedAdvantage(console_protocol=highest).frame_size())
 
     @pytest.mark.parametrize('says, row', [
-        (1, '1'), (5, '5'), (6, '6'), (7, '7'), (8, '8 (this driver speaks 7 to it)')])
+        (1, '1'), (5, '5'), (6, '6'), (7, '7'), (8, '8'),
+        (9, '9 (this driver speaks 8 to it)')])
     def test_info_says_which_protocol_is_spoken_to_a_console_that_says_a_later_one(
             self, says, row):
         console = _InfoConsole(self.T)
@@ -2446,6 +2447,7 @@ class TestWeectlDevice:
         # console that says 6 offers a host what one that says 5 does.
         assert console.wants_protocol_5() == (says >= 5)
         assert console.wants_protocol_7() == (says >= 7)
+        assert console.wants_protocol_8() == (says >= 8)
 
     def test_a_difference_that_rounds_to_nothing_has_no_minus_sign(self):
         station = self.info_station(_InfoConsole(self.T - 0.004))
@@ -2794,6 +2796,17 @@ def record_5(epoch, means=(), stations=None, listened=300, interval_secs=300, is
                          means_block(*means), epoch)
 
 
+def record_8(epoch, extra_temps=(), extra_humids=(), means=(), stations=None, listened=300,
+             interval_secs=300, iss_secs=300, block=None, **overrides):
+    """A protocol 8 record: as record_5(), with the extra stations past a
+    Davis record's, by their numbers (those not given are dashes)."""
+    return make_record_8(archive_record_at(datetime.datetime.fromtimestamp(epoch), **overrides),
+                         make_block(vantagenext.record_block, **(block or {})),
+                         listened, interval_secs, iss_secs,
+                         {2: (1, 114, 114, 0)} if stations is None else stations,
+                         means_block(*means), extras_block(extra_temps, extra_humids), epoch)
+
+
 def combined_5(epoch, radiation=0x7fff, uv=0x7fff, loop1=None, loop2=None, block=None):
     """A protocol 5 frame: as combined(), with the packet's finer radiation
     and UV (one not given is the dash)."""
@@ -2872,7 +2885,7 @@ class TestTheConnectionsProtocol:
     """The port knows its connection's protocol number, through the real
     openPort and ADVID, and the requests and sizes follow it."""
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8])
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8, 9])
     @pytest.mark.parametrize('last_stamp', [None, ADV_E])
     def test_the_loop_request_and_frame_follow_the_number(self, monkeypatch, protocol,
                                                           last_stamp):
@@ -2896,16 +2909,18 @@ class TestTheConnectionsProtocol:
             100 if seven else 36 if five else 4 if two else 3,
             b' %d' % ADV_E if last_stamp else b'')]
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8])
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8, 9])
     def test_the_download_request_and_records_follow_the_number(self, monkeypatch, protocol):
         two, three, four, five = protocol >= 2, protocol >= 3, protocol >= 4, protocol >= 5
-        sent = (record_5(ADV_E, block=dict(outHumidity=456), outTemp=710) if five
+        eight = protocol >= 8
+        sent = (record_8(ADV_E, {4: 701}, block=dict(outHumidity=456), outTemp=710) if eight
+                else record_5(ADV_E, block=dict(outHumidity=456), outTemp=710) if five
                 else record_4(ADV_E, block=dict(outHumidity=456), outTemp=710) if four
                 else record_3(ADV_E, block=dict(outHumidity=456), outTemp=710) if three
                 else record_2(ADV_E, block=dict(outHumidity=456), outTemp=710) if two
                 else make_stamped_record(archive_record_at(
                     datetime.datetime.fromtimestamp(ADV_E), outTemp=710), ADV_E))
-        assert len(sent) == (150 if five else 142 if four else 86 if three else 80 if two
+        assert len(sent) == (168 if eight else 150 if five else 142 if four else 86 if three else 80 if two
                              else 56)
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % protocol, b'\n\r', ACK]
                                    + advdmp_reply([sent], False))
@@ -2916,9 +2931,10 @@ class TestTheConnectionsProtocol:
         # The Davis record's 0 %, or the block's 45.6.
         assert got[0]['outHumidity'] == pytest.approx(45.6 if two else 0.0)
         assert wrapper.wants_protocol_3() == three and wrapper.wants_protocol_4() == four
-        assert wrapper.wants_protocol_5() == five
+        assert wrapper.wants_protocol_5() == five and wrapper.wants_protocol_8() == eight
+        assert got[0].get('extraTemp4') == (70.1 if eight else None)
         assert made[0].sent[2:] == [b'\n', b'ADVDMP %d 512%s\n' % (
-            ADV_E - 300, b' 60' if five else b' 28' if four else b' 12' if three
+            ADV_E - 300, b' 188' if eight else b' 60' if five else b' 28' if four else b' 12' if three
             else b' 4' if two else b'')]
 
     @pytest.mark.parametrize('protocol, options, logged', [
@@ -2947,6 +2963,7 @@ class TestTheConnectionsProtocol:
         assert wrapper.console_name is None and wrapper.console_version is None
         assert not wrapper.wants_protocol_3() and not wrapper.wants_protocol_4()
         assert not wrapper.wants_protocol_5() and not wrapper.wants_protocol_7()
+        assert not wrapper.wants_protocol_8()
         assert wrapper.frame_size() == 105
         # Closed.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 2])
@@ -4563,3 +4580,146 @@ class TestTheUpsFieldsInWeewx:
         accum_state.initialize({})
         assert [accum_state.accum_dict.get(k) for k in UPS_KEYS[1:]] == [
             {'extractor': 'last'}, {'extractor': 'last'}, {'extractor': 'max'}]
+
+
+# ===============================================================================
+#              Protocol 8: every extra station in an archive record
+# ===============================================================================
+
+# Two records of a running advantage console (2026-12-20 07:35 and 07:40 PST,
+# protocol 8, no extra station past a Davis record's), from its answer to
+# "ADVDMP <after> 2 188".  Its answer to 60 a moment later was the same but for
+# the 18 bytes before the epoch.
+CAPTURED_RECORDS_8 = [bytes.fromhex(text) for text in (
+    '9435df027a017b017a01000000009b740c0073008902335c0102010a00000e0000c1ffffffffffffffff0034'
+    '339b9affffffffff9c0301028d028002ff7f0602f90107001c00e1000a8e04002c012c012c0100ff7fff7fff'
+    '7f01730073000000046f006f000000046d006d00000000ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00'
+    'ff7fff7fff7f7b0000008d000000ff7fff7fff7fff7fff7fff7fff7fff7fff7fa4f5276b',
+    '9435e4027b017c017b01000000009b740f0072008a02335d0101040e0000100000c1ffffffffffffffff0034'
+    '329b9affffffffff9d0302028d028002ff7f0702f801050059003c01138e04002c012c012c0100ff7fff7fff'
+    '7f0172007200000004700070000000046c006d00000000ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00'
+    'ff7fff7fff7f950000009e000000ff7fff7fff7fff7fff7fff7fff7fff7fff7fd0f6276b')]
+
+
+class TestTheExtrasBlock:
+    """A protocol 8 record's extra temperatures 4 to 7 and extra humidities 3
+    to 7, through the real download."""
+
+    E = ADV_E
+    NAMES = (['extraTemp%d' % n for n in range(4, 8)] + ['extraHumid%d' % n for n in range(3, 8)])
+
+    def download(self, records, console_protocol=8, **attrs):
+        attrs.setdefault('iss_id', 2)
+        station = station_on(advdmp_reads(records), console_protocol=console_protocol, **attrs)
+        return list(station.protocol.archive_records(self.E - 300))
+
+    def extras(self, record):
+        return {name: record[name] for name in self.NAMES if name in record}
+
+    def test_the_specifications_layout(self):
+        block = extras_block({4: 701, 5: -5, 6: 1000, 7: 32766}, {3: 451, 4: 0, 5: 1000, 6: 12, 7: 999})
+        assert block == bytes.fromhex('BD02' 'FBFF' 'E803' 'FE7F' 'C301' '0000' 'E803' '0C00' 'E703')
+        assert extras_block() == bytes.fromhex('FF7F' * 9)
+        built = record_8(self.E, {4: 701}, means=(595, 345, 633, 400))
+        assert len(built) == 168 and built[146:148] == bytes.fromhex('BD02')
+        assert built[164:] == record_5(self.E)[146:]
+        assert built[:146] == record_5(self.E, (595, 345, 633, 400))[:146]
+
+    def test_every_station_is_read_under_its_own_name(self, caplog):
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_8(
+                self.E, {4: 701, 5: -5, 6: 1000, 7: 32766}, {3: 451, 4: 0, 5: 1000, 6: 12, 7: 999})])
+        assert self.extras(record) == pytest.approx(dict(
+            extraTemp4=70.1, extraTemp5=-0.5, extraTemp6=100.0, extraTemp7=3276.6,
+            extraHumid3=45.1, extraHumid4=0.0, extraHumid5=100.0, extraHumid6=1.2,
+            extraHumid7=99.9))
+        assert all(isinstance(record[name], float) for name in self.NAMES)
+        assert lines(caplog) == []
+
+    @pytest.mark.parametrize('there', [
+        'extraTemp4', 'extraTemp5', 'extraTemp6', 'extraTemp7',
+        'extraHumid3', 'extraHumid4', 'extraHumid5', 'extraHumid6', 'extraHumid7', None])
+    def test_a_dash_leaves_its_field_out_and_no_other(self, there):
+        values = {name: 400 + at for at, name in enumerate(self.NAMES) if name == there}
+        (record,) = self.download([record_8(
+            self.E, {int(name[-1]): v for name, v in values.items() if name.startswith('extraT')},
+            {int(name[-1]): v for name, v in values.items() if name.startswith('extraH')})])
+        assert self.extras(record) == pytest.approx(
+            {name: v / 10.0 for name, v in values.items()})
+
+    def test_what_the_earlier_protocols_give_still_applies(self):
+        (record,) = self.download([record_8(
+            self.E, {4: 701}, {3: 451}, (595, DASH, 633, DASH), {2: (1, 113, 114, 0)},
+            3300, 3300, 3300, block=dict(outHumidity=456, extraTemp3=655, extraHumid2=333),
+            outTemp=710, radiation=60, highRadiation=63)])
+        assert record['dateTime'] == self.E
+        assert record['interval'] == 55 and record['outHumidity'] == pytest.approx(45.6)
+        assert record['outTemp'] == pytest.approx(71.0)
+        assert record['rxCheckPercent'] == pytest.approx(11300 / 114.0)
+        assert record['radiation'] == 59.5 and record['highRadiation'] == 63.3
+        assert record['extraTemp3'] == 65.5 and record['extraHumid2'] == pytest.approx(33.3)
+        assert record['extraTemp4'] == 70.1 and record['extraHumid3'] == 45.1
+
+    def test_the_captured_records(self, caplog):
+        stamps = [1797780900, 1797781200]
+        assert [len(r) for r in CAPTURED_RECORDS_8] == [168, 168]
+        with caplog.at_level(logging.INFO):
+            newer = self.download(CAPTURED_RECORDS_8)
+            older = self.download([r[:146] + r[164:] for r in CAPTURED_RECORDS_8],
+                                  console_protocol=7)
+        assert [r['dateTime'] for r in newer] == stamps
+        assert newer == older                       # no such station: nothing is added
+        assert [r['outTemp'] for r in newer] == pytest.approx([37.8, 37.9])
+        assert [r['barometer'] for r in newer] == pytest.approx([29.8506, 29.8515], abs=0.002)
+        assert lines(caplog) == []
+
+    def test_each_record_of_a_download_is_read_by_its_own_block(self):
+        E = self.E
+        station = station_on(
+            advdmp_reply([record_8(E, {4: 701}), record_8(E + 300)], True)
+            + advdmp_reads([record_8(E + 600, {}, {7: 333})]), console_protocol=8, iss_id=2)
+        station.port.reads[:0] = [WAKE, ACK]
+        got = list(station.protocol.archive_records(E - 300))
+        assert [r['dateTime'] for r in got] == [E, E + 300, E + 600]
+        assert [self.extras(r) for r in got] == [{'extraTemp4': 70.1}, {},
+                                                 {'extraHumid7': pytest.approx(33.3)}]
+        assert [w for w in station.port.writes if w != b'\n'] == [
+            b'ADVDMP %d 512 188\n' % (E - 300), b'ADVDMP %d 512 188\n' % (E + 300)]
+
+    def test_a_dumped_record_carries_the_blocks_values(self):
+        station = station_on(advdmp_reads([record_8(self.E, {7: 701}, {3: 451})]),
+                             console_protocol=8, iss_id=2)
+        (record,) = station.protocol.archive_dump()
+        assert station.port.writes[-1] == b'ADVDMP 0 512 188\n'
+        assert self.extras(record) == {'extraTemp7': 70.1, 'extraHumid3': 45.1}
+
+    def test_a_console_upgraded_from_7_to_8_is_asked_188_on_its_new_connection(
+            self, monkeypatch, sleeps):
+        _Monotonic(monkeypatch)
+        wrapper, made = wrapper_on(
+            monkeypatch,
+            [b'\n\r', ID2 % 7, b'\n\r', ACK] + advdmp_reply([record_5(ADV_E)], True) + [b''],
+            [b'\n\r', ID2 % 8, b'\n\r', ACK]
+            + advdmp_reply([record_8(ADV_E + 300, {4: 701})], False))
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3, archive_interval_=300, iss_id=2)
+        first, record = station.protocol.archive_records(ADV_E - 300)
+        assert first['dateTime'] == ADV_E and self.extras(first) == {}
+        assert record['dateTime'] == ADV_E + 300 and self.extras(record) == {'extraTemp4': 70.1}
+        assert [[w for w in m.sent if w.startswith(b'ADVDMP')] for m in made] == [
+            [b'ADVDMP %d 512 60\n' % (ADV_E - 300)], [b'ADVDMP %d 512 188\n' % ADV_E]]
+
+    def test_the_largest_reply_is_read_whole(self, monkeypatch):
+        # 512 records: 86,022 bytes with the ACK and the header.
+        records = [record_8(ADV_E + 300 * n, {7: n}) for n in range(512)]
+        header, body = advdmp_reply(records, False)
+        assert len(ACK + header + body) == 86022
+        wrapper, made = wrapper_on(
+            monkeypatch, [b'\n\r', ID2 % 8, b'\n\r', ACK, header]
+            + [body[at:at + 4096] for at in range(0, len(body), 4096)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3, archive_interval_=300, iss_id=2)
+        got = list(station.protocol.archive_records(ADV_E - 300))
+        assert [r['dateTime'] for r in got] == [ADV_E + 300 * n for n in range(512)]
+        assert [r['extraTemp7'] for r in got] == pytest.approx([n / 10.0 for n in range(512)])
+        assert made[0].recvs == []

@@ -28,7 +28,8 @@ from common import (ACK, ADV_E, BASE_DT, WAKE, FakeClock, ScriptedAdvantage, Scr
                     SteeredConsole, advdmp_reads, advtime_reads, archive_page,
                     archive_record_at, dmpaft_reads, make_block, make_combined_frame,
                     make_frame, make_frame_5, make_frame_7, make_loop1, make_loop2, make_record_2,
-                    make_record_3, make_record_4, make_record_5, make_stamped_record,
+                    extras_block, make_record_3, make_record_4, make_record_5, make_record_8,
+                    make_stamped_record,
                     means_block, setup_reads, waiting_frames)
 
 import vantagenext
@@ -685,6 +686,35 @@ class TestAdvantage:
                            (E, 13.41, 3180, pytest.approx(81.2), 1)]
         assert self.rows(db_file, 'SELECT dateTime, consBatteryVoltage FROM archive '
                                   'ORDER BY dateTime') == [(E - 300, None), (E, 13.41)]
+
+    def test_protocol_8_through_the_engine(self, monkeypatch, tmp_path):
+        # A console that says 8: a record WeeWX was not running for is stored
+        # with the extra stations a Davis record has no room for, in the
+        # columns WeeWX's schema has for them.
+        E = self.E
+        now = E - 10.0
+
+        def rec(t, extras):
+            return make_record_8(
+                archive_record_at(datetime.datetime.fromtimestamp(t), outTemp=700,
+                                  wind_samples=114),
+                make_block(vantagenext.record_block, extraTemp1=655), 300, 300, 300,
+                {2: (1, 114, 114, 0)}, means_block(), extras, t)
+        recs = [rec(E - 600, extras_block({4: 701, 7: -5}, {3: 451, 7: 999})),
+                rec(E - 300, extras_block())]
+        engine, port, clock, db_file = self.make_engine(
+            monkeypatch, tmp_path, now,
+            advdmp_reads(recs) + [WAKE] + advtime_reads(now) + [WAKE, ACK, EndTest()],
+            console_protocol=8)
+        with pytest.raises(EndTest):
+            engine.run()
+        monkeypatch.undo()
+        assert self.requests(port) == [b'ADVDMP 0 512 188\n', b'ADVTIME\n', b'ADVLOOP 100 200\n']
+        assert self.rows(db_file, 'SELECT dateTime, extraTemp1, extraTemp4, extraTemp5, '
+                                  'extraTemp7, extraHumid3, extraHumid7 FROM archive '
+                                  'ORDER BY dateTime') == [
+            (E - 600, 65.5, 70.1, None, -0.5, 45.1, 99.9),
+            (E - 300, 65.5, None, None, None, None, None)]
 
     def test_one_interval_end_to_end(self, monkeypatch, tmp_path):
         # The frame stamped E is in the period ending E; the frame stamped

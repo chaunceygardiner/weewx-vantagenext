@@ -583,12 +583,12 @@ class EthernetWrapper(BaseWrapper):
 #                                  packet's finer radiation and UV.
 #                                  Protocol 7: mask 100, those and the
 #                                  UPS block.
-#   ADVDMP <after> <max> [4|12|28|60]
+#   ADVDMP <after> <max> [4|12|28|60|188]
 #                                  the archive records after an epoch, each
 #                                  with the epoch that ends its interval
 #                                  (archive_records); 4, protocol 2's
 #                                  records; 12, protocol 3's; 28, protocol
-#                                  4's; 60, protocol 5's.
+#                                  4's; 60, protocol 5's; 188, protocol 8's.
 #   ADVTIME                        the console's clock, as an epoch
 #                                  (_ask_time).  Nothing sets it.
 #
@@ -764,9 +764,23 @@ class EthernetWrapper(BaseWrapper):
 #   of the interval for the runtime and the charge, and for on battery
 #   whether it was at any time.
 #
-# A field that is neither a dash nor 0 to 32,766 is a fault in the console,
-# and so in a record is a sensor's high below its mean (the console makes
-# both from the same readings).
+# Protocol 8, asked of a connection whose console said 8 or more
+# (AdvantageWrapper.wants_protocol_8), changes the record only: LOOP is
+# protocol 7's, whose block of finer values has every extra station already.
+# A Davis record has room for extra temperatures 1 to 3 and extra humidities
+# 1 and 2, so the others were in a record only where WeeWX filled them in
+# from the LOOP packets it had, and in none it was not there for.
+#
+#   A record is ADVANTAGE_RECORD_8 bytes: protocol 5's first 146, then the
+#   extras block's 18 (extra temperatures 4 to 7 at 146, 148, 150 and 152 in
+#   tenths of a degree, extra humidities 3 to 7 at 154, 156, 158, 160 and 162
+#   in tenths of a percent), then the epoch at 164.  Each is 2 bytes, signed,
+#   low byte first, 0x7FFF where the record has none, and is put in the record
+#   as protocol 2's block is (_apply_block).
+#
+# A protocol 5 or 7 field that is neither a dash nor 0 to 32,766 is a fault
+# in the console, and so in a record is a sensor's high below its mean (the
+# console makes both from the same readings).
 # In a record the whole means block is then not used, and a line says so
 # (_means_block), each record: the check is the block's own, as the
 # listening block's and the reception block's are theirs.  In a frame
@@ -890,8 +904,9 @@ class EthernetWrapper(BaseWrapper):
 #                        wants_protocol_5 and wants_protocol_2, frame_size),
 #                        the wake-up's
 #                        drain included, and the download's request and its
-#                        records' size (wants_protocol_5, wants_protocol_4
-#                        and wants_protocol_3 with wants_protocol_2).
+#                        records' size (wants_protocol_8, wants_protocol_5,
+#                        wants_protocol_4 and wants_protocol_3 with
+#                        wants_protocol_2).
 #   console_name,        the name and the version the console said with that
 #   console_version      number: set and made None with console_protocol, in
 #                        the same places.  Only weectl device --info reads
@@ -947,9 +962,9 @@ class EthernetWrapper(BaseWrapper):
 # is neither sent again nor counted.
 
 # The size of a stamped LOOP frame, in protocol 1, in protocols 2 to 4, in
-# protocols 5 and 6 and in protocol 7, and of a stamped archive record, in
-# protocols 1, 2, 3, 4 and 5 (and later);
-# the most records one ADVDMP brings; and the protocol numbers.
+# protocols 5 and 6 and in protocol 7 (and later), and of a stamped archive
+# record, in protocols 1, 2, 3 and 4, in protocols 5 to 7 and in protocol 8
+# (and later); the most records one ADVDMP brings; and the protocol numbers.
 ADVANTAGE_FRAME = 105
 ADVANTAGE_FRAME_2 = 256
 ADVANTAGE_FRAME_5 = 260
@@ -959,6 +974,7 @@ ADVANTAGE_RECORD_2 = 80
 ADVANTAGE_RECORD_3 = 86
 ADVANTAGE_RECORD_4 = 142
 ADVANTAGE_RECORD_5 = 150
+ADVANTAGE_RECORD_8 = 168
 ADVANTAGE_DMP_MAX = 512
 # The seconds from one LOOP frame's stamp to the next: the console makes a
 # frame for every even second.
@@ -979,15 +995,18 @@ ADVANTAGE_BEAT = 2
 # ADVANTAGE_PROTOCOL_7 is the number from which protocol 7's frames are asked
 # for (wants_protocol_7): a console that says 6 is still asked for protocol
 # 5's.  There is no protocol 6 here: its one addition is a command between
-# consoles.
+# consoles.  ADVANTAGE_PROTOCOL_8 is the number from which protocol 8's
+# records are asked for (wants_protocol_8): a console that says 7 is still
+# asked for protocol 5's.
 ADVANTAGE_PROTOCOL_MIN = 1
 ADVANTAGE_PROTOCOL_2 = 2
 ADVANTAGE_PROTOCOL_3 = 3
 ADVANTAGE_PROTOCOL_4 = 4
 ADVANTAGE_PROTOCOL_5 = 5
 ADVANTAGE_PROTOCOL_7 = 7
+ADVANTAGE_PROTOCOL_8 = 8
 # The highest this driver speaks: a console that says more is spoken to in it.
-ADVANTAGE_PROTOCOL_HIGHEST = ADVANTAGE_PROTOCOL_7
+ADVANTAGE_PROTOCOL_HIGHEST = ADVANTAGE_PROTOCOL_8
 # Each station's reception in a protocol 4 record, by its transmitter ID: a
 # percentage, as WeeWX's own rxCheckPercent is.  Registered when this module
 # is imported, which weewxd does and "weectl report run" does not.
@@ -1105,9 +1124,16 @@ class AdvantageWrapper(EthernetWrapper):
     def wants_protocol_7(self):
         """Whether this connection's LOOP frames are asked for in protocol 7's
         form: its console said ADVANTAGE_PROTOCOL_7 or more.  False with no
-        connection.  The frame's first 254 bytes are protocol 5's; its
-        records are protocol 5's."""
+        connection.  The frame's first 254 bytes are protocol 5's.  The
+        records do not change: see wants_protocol_8."""
         return self.console_protocol is not None and self.console_protocol >= ADVANTAGE_PROTOCOL_7
+
+    def wants_protocol_8(self):
+        """Whether this connection's records are asked for in protocol 8's
+        form: its console said ADVANTAGE_PROTOCOL_8 or more.  False with no
+        connection.  The record's first 146 bytes are protocol 5's; its LOOP
+        frames are protocol 7's."""
+        return self.console_protocol is not None and self.console_protocol >= ADVANTAGE_PROTOCOL_8
 
     def frame_size(self):
         """The size of the LOOP frames this connection is sent, which is
@@ -6508,6 +6534,8 @@ extra_sensors = {
 # LOOP frame (52 bytes, at 198) and in an archive record (24 bytes, at 52):
 # signed, low byte first, each field's dash the largest value of its size.
 # Each value replaces the Davis one of the same name; a dash removes it.
+# Protocol 8's extras block in a record (18 bytes, at 146) is one more: the
+# extra stations a Davis record has no room for.
 # Protocol 5's radiation and UV are decoded by the same functions, and there
 # a dash leaves the Davis value (_means_block, _unpack_combined).
 
@@ -6554,6 +6582,10 @@ record_block = _Block(
     + [('extraHumid%d' % n, 'h', _block_tenths) for n in range(1, 3)]
     + [('windSpeed', 'h', _block_tenths), ('windGustDir', 'h', _block_degrees),
        ('windDir', 'h', _block_degrees), ('barometer', 'i', _block_ten_thousandths)])
+
+extras_block = _Block(
+    [('extraTemp%d' % n, 'h', _block_tenths) for n in range(4, 8)]
+    + [('extraHumid%d' % n, 'h', _block_tenths) for n in range(3, 8)])
 
 
 def _apply_block(packet, data, block, hardware_type):
@@ -7173,14 +7205,15 @@ class AdvantageProtocol:
             self.port.wakeup_console(self.max_tries)
             # The connection's form, as for LOOP: protocol 2's records carry
             # the block of finer values, protocol 3's the listening block
-            # after it, protocol 4's the reception block after that and
-            # protocol 5's the means block after that; a
-            # console is asked for the newest it said it serves, and NAKs a
-            # third parameter it does not know.
+            # after it, protocol 4's the reception block after that,
+            # protocol 5's the means block after that and protocol 8's the
+            # extras block after that; a console is asked for the newest it
+            # said it serves, and NAKs a third parameter it does not know.
             blocks = self.port.wants_protocol_2()
             listening = self.port.wants_protocol_3()
             reception = self.port.wants_protocol_4()
             means = self.port.wants_protocol_5()
+            extras = self.port.wants_protocol_8()
             self._take_rain_bucket()
             if self.port.on_second:
                 # Asked after each wake-up, any of which can have changed
@@ -7248,6 +7281,9 @@ class AdvantageProtocol:
                     _finer = self._means_block(_record_string, epoch)
                     if _finer is not None:
                         _record.update(_finer)
+                if extras:
+                    _apply_block(_record, _record_string[146:164], extras_block,
+                                 self.station.hardware_type)
                 self._leave_out(_record)
                 yield _record
             if not more:
@@ -7257,7 +7293,8 @@ class AdvantageProtocol:
         """One ADVDMP, in the connection's own form (archive_records): how
         many records came, whether there are more, the records' bytes with
         their CRC, and the size of each."""
-        size, form = ((ADVANTAGE_RECORD_5, b' 60') if self.port.wants_protocol_5()
+        size, form = ((ADVANTAGE_RECORD_8, b' 188') if self.port.wants_protocol_8()
+                      else (ADVANTAGE_RECORD_5, b' 60') if self.port.wants_protocol_5()
                       else (ADVANTAGE_RECORD_4, b' 28') if self.port.wants_protocol_4()
                       else (ADVANTAGE_RECORD_3, b' 12') if self.port.wants_protocol_3()
                       else (ADVANTAGE_RECORD_2, b' 4') if self.port.wants_protocol_2()

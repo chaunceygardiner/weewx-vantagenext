@@ -83,6 +83,12 @@
   it leaves out the reception statistics only when the console does not
   answer for them, or answers with something that is not its five figures:
   any other error there was hidden, and Ctrl-C ignored.
+- From an advantage console that speaks protocol 8 or later, each archive
+  record carries every extra temperature and humidity station: `extraTemp4` to
+  `extraTemp7` and `extraHumid3` to `extraHumid7`, in tenths, beside the three
+  and two a Davis record has room for.  Until now WeeWX had those only from
+  the LOOP packets it received, so a record fetched after an outage had none
+  of them.  A console that says 7 or less is read as before.
 - From an advantage console that speaks protocol 7 or later, every LOOP
   packet carries what the UPS the console runs from says: `consBatteryVoltage`
   is the UPS battery's voltage, and three new fields give the runtime left in

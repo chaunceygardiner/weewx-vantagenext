@@ -94,8 +94,9 @@ problems below.
   heard and due, and every station has one; from one that speaks protocol 5, solar
   radiation and UV come finer, in LOOP packets and in records; from one that speaks
   protocol 7, LOOP packets carry its UPS's battery voltage, runtime, charge and whether it
-  is on battery.  A second advantage console can be named, which WeeWX reads while the first
-  does not answer, so that live data does not stand still.
+  is on battery; from one that speaks protocol 8, archive records carry every extra
+  temperature and humidity station.  A second advantage console can be named, which WeeWX
+  reads while the first does not answer, so that live data does not stand still.
   → [An advantage console](https://chaunceygardiner.github.io/weewx-vantagenext/installation.html#an-advantage-console)
 
 - **The Davis sonic anemometer.**  `weectl device --set-wind-cup=3` selects it; see the
