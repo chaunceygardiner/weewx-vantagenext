@@ -5894,7 +5894,12 @@ class VantageNext(weewx.drivers.AbstractDevice):
             # Shift use_tx over by one bit to get it ready for the next channel.
             use_tx >>= 1
             transmitter_dict = {
-                'transmitter_type': VantageNext.transmitter_type_dict[transmitter_type],
+                # A type with no name (11 to 15, in a table that was never
+                # written whole, or is corrupt) is given one: raised, it
+                # would stop --info on the very console that needs looking
+                # at, and the check for the ISS on the other seven channels.
+                'transmitter_type': VantageNext.transmitter_type_dict.get(
+                    transmitter_type, 'unknown %d' % transmitter_type),
                 'repeater': repeater_id,
                 'listen': VantageNext.listen_dict[use_flag],
                 'retransmit' : 'Y' if retransmit_id == channel else 'N'
@@ -8584,6 +8589,81 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
         else:
             print("Unknown variable %s" % variable, file=sys.stderr)
 
+    # Taking the ISS away, and leaving two.  Measured on a Vantage Pro2
+    # console, at its keys and over the serial link (EEBWR, then NEWSETUP):
+    #
+    #   - left with no entry of type 0 (ISS) and channel 1 free, it makes
+    #     channel 1 its ISS;
+    #   - left with none and channel 1 another station, it runs with no ISS:
+    #     the outside temperature and humidity missing, and wind only from a
+    #     wind station;
+    #   - with two entries of type 0 it followed the lower channel, where
+    #     nothing sent, and did not hear the other;
+    #   - the listen bit (0x17) did not decide which it followed.
+    #
+    # So an ISS moved by turning the old channel off and then setting the new
+    # one ends on channel 1, with nothing heard.  The other order is safe:
+    # the new channel set first, the old one turned off after it, never
+    # passes through a table with no ISS.
+    #
+    # set_transmitter_type therefore asks before a change that leaves no ISS
+    # (and -y does not answer for it), and says so when a change leaves a
+    # lower channel an ISS as well.  _iss_after decides both, from the table
+    # as the console holds it:
+    #
+    #   The channel named   Another channel            New type   Asked
+    #   iss, bit set        none is iss                not iss    yes
+    #   iss, bit set        iss, bit set               not iss    no
+    #   iss, bit set        iss, bit clear             not iss    yes
+    #   iss, bit clear      none is iss with its bit   not iss    yes
+    #   iss, bit clear      iss, bit set               not iss    no
+    #   iss, either         any                        iss        no
+    #   not iss             any                        any        no
+    #
+    # The channel named is judged by its type alone, as the console measured
+    # judges it.  Another channel counts as an ISS that remains only with
+    # its bit set as well: an unused channel can read type 0 with its bit
+    # clear (see the ISS guess in _setup), and whether every console follows
+    # such an entry is not known.  Not counting it errs toward asking.
+    NO_ISS_LEFT = (
+        "Channel %d is an ISS, and no other channel is an ISS the console is set to listen "
+        "to: this\nleaves it with none.\n"
+        "A Davis console with no ISS makes channel 1 its ISS when channel 1 is free, and "
+        "then follows\nonly channel 1.  When channel 1 is another station it runs with no "
+        "ISS: no outside\ntemperature or humidity, and wind only from a wind station.\n"
+        "To move the ISS to another channel, set the new channel to ISS first, then turn "
+        "this one off.")
+    NOT_WITH_Y = "Not done with -y.  To do it, run the command again without -y, at a terminal."
+    LOWER_ISS = (
+        "Channel %d is also listed as an ISS, and is the lower channel.  A Vantage Pro2 "
+        "console was\nmeasured to follow the lower of two ISS channels and not to hear the "
+        "other.  If channel %d\nis not the ISS you want, turn it off afterwards "
+        "(--set-transmitter-type=%d,10).")
+
+    @staticmethod
+    def _iss_after(station, channel, transmitter_type):
+        """What setting `channel` to `transmitter_type` does to the console's
+        ISS: whether it leaves the console no ISS it is set to listen to,
+        and the lowest channel below this one that is also listed as an ISS
+        when this one is made one (None when there is none).  See
+        NO_ISS_LEFT."""
+        if not 1 <= channel <= 8:
+            # Not a channel: setTransmitterType says so.
+            return False, None
+        # An entry whose type the driver has no name for is not an ISS:
+        # this is the command that puts one right, and it is not asked
+        # about; on another channel it does not hide the ISS from the check.
+        transmitters = station.getStnTransmitters()
+        kinds = [entry['transmitter_type'] for entry in transmitters]
+        others = [number for number in range(1, 9) if number != channel]
+        if transmitter_type == 0:
+            lower = [number for number in others
+                     if number < channel and kinds[number - 1] == 'iss']
+            return False, (lower[0] if lower else None)
+        remains = any(kinds[number - 1] == 'iss' and transmitters[number - 1]['listen'] == 'active'
+                      for number in others)
+        return kinds[channel - 1] == 'iss' and not remains, None
+
     @staticmethod
     def set_transmitter_type(station, transmitter_str, noprompt):
         """Set the transmitter type for one of the eight channels."""
@@ -8635,6 +8715,23 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
                 print(f'A transmitter of type "{transmitter_type_name}" requires a '
                       f"HUM station ID")
                 return
+
+        # Before anything is asked: does this take the ISS away, or leave
+        # two?  See NO_ISS_LEFT.
+        leaves_no_iss, lower_iss = VantageNextConfigurator._iss_after(
+            station, channel, transmitter_type)
+        if leaves_no_iss:
+            if noprompt:
+                # -y answers for the change the argument names, not for
+                # losing the ISS, which it does not say.  A failure: the
+                # change asked for was not made, and no later setter on this
+                # command line is run after it.
+                print(VantageNextConfigurator.NO_ISS_LEFT % channel, file=sys.stderr)
+                print(VantageNextConfigurator.NOT_WITH_Y, file=sys.stderr)
+                sys.exit(1)
+            print(VantageNextConfigurator.NO_ISS_LEFT % channel)
+        if lower_iss is not None:
+            print(VantageNextConfigurator.LOWER_ISS % (lower_iss, lower_iss, lower_iss))
 
         msg = f"Proceeding will set channel {channel} " \
               f"to type {transmitter_type:d} " \

@@ -52,6 +52,10 @@ Nothing else to change.  For every station:
 - **A `weectl device` action that fails** ends in one line and exit status 1, where it ended in
   a Python traceback ([When the console does not accept a
   command](console.md#when-the-console-does-not-accept-a-command)).
+- **`weectl device --set-transmitter-type` with `-y` no longer takes the console's ISS away.**
+  A change that leaves the console no ISS it is set to listen to is refused with `-y`, with
+  exit status 1, and asked about without it.  A script that did this must be run by hand
+  ([Moving the ISS](console.md#moving-the-iss---set-transmitter-type)).
 - **A reopen of the port** does not begin sooner than five seconds after the last one
   succeeded ([Any other error](recovery.md#any-other-error)).
 - **No read waits less than five seconds for the console**, where the least was 4.5: a

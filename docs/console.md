@@ -2,7 +2,7 @@
 title: Configuring the console
 layout: default
 nav_order: 7
-description: Configuring a Davis console through weectl device with weewx-vantagenext — the wind cup codes that differ from WeeWX's guide, selecting the Davis sonic anemometer, and what --set-time does.
+description: Configuring a Davis console through weectl device with weewx-vantagenext — the wind cup codes that differ from WeeWX's guide, selecting the Davis sonic anemometer, moving the ISS to another transmitter ID, and what --set-time does.
 ---
 
 # Configuring the console
@@ -28,7 +28,7 @@ weectl device --current
 The options are the built-in driver's, and they are documented in WeeWX's
 [Vantage hardware guide](https://weewx.com/docs/latest/hardware/vantage/).  This manual does
 not repeat that reference.  It covers the one option that **differs**, which the guide gets
-wrong for this driver, and the two whose **behavior** differs.
+wrong for this driver, and the three whose **behavior** differs.
 
 ## The wind cup codes are different here
 
@@ -102,6 +102,54 @@ weectl device --set-wind-cup=3
 Davis's instructions for the sonic anemometer call for that setting; *small* and *large*
 describe cups, and it has none.
 
+## Moving the ISS: `--set-transmitter-type`
+
+A change that would leave the console with no ISS is asked about first (3.5), because of
+what a Davis console does with one.  Measured on a Vantage Pro2 console, at its keys and
+over the serial link:
+
+- Left with no ISS in its transmitter table and channel 1 free, it makes channel 1 its ISS,
+  and follows only channel 1.
+- Left with no ISS and channel 1 another station, it runs with no ISS: no outside
+  temperature or humidity, and wind only from a wind station.
+- With two channels set to ISS it followed the lower one, though nothing was transmitting
+  there, and did not hear the other.
+
+So an ISS moved by turning the old channel off and then setting the new one ends on
+channel 1, with every outside reading missing.  **To move the ISS, set the new channel
+first, then turn the old one off:**
+
+```
+weectl device --set-transmitter-type=7,0
+weectl device --set-transmitter-type=2,10
+```
+
+Between the two the console has both, and the console measured stays with the lower.  Each
+command restarts the console's reception, as any `--set-transmitter-type` does, and the
+console searches for its stations before it shows them again.
+
+The driver holds the command to that:
+
+- **Taking the ISS away is asked about.**  When the channel named is an ISS, its new type is
+  not, and no other channel is an ISS the console is set to listen to, a warning is shown
+  above the usual `Are you sure you want to proceed (y/n)?`, and `y` does it.  With `-y`
+  nothing is written, the warning goes to the standard error and the exit status is 1: run
+  it again without `-y`, at a terminal.  A console that is meant to have no ISS is set up
+  that way.
+- **A second ISS below the one being set is pointed out.**  When a channel is set to ISS and
+  a lower channel is already one, a notice names the lower channel and the command that
+  turns it off.  Nothing is stopped: that is the first step of a move to a higher channel.
+
+If the ISS was already lost this way (the outside readings are missing and `--info` shows
+channel 1 as an ISS you did not set), set the right channel to ISS and then turn channel 1
+off: `--set-transmitter-type=1,10`.
+
+A Vue listening to a Vantage Pro2 ISS lists it as a rain station, not an ISS; turning that
+off is not asked about.  And on a console with no ISS it listens to (that Vue, or one set
+up with none), an unused channel can still read as an ISS in `--info`, though inactive:
+changing that channel is asked about as if it took the ISS away, and with `-y` refused.
+Run it without `-y`.
+
 ## `--set-time`
 
 With the built-in driver this sets the console to the computer's time.  Here it steps the
@@ -133,8 +181,10 @@ the standard error and exit status 1, with every type of console:
 An action is several exchanges with the console, and one that fails part way may have made
 part of its change: that is why the line sends you to `--info` and does not say what was
 set.  `--set-wind-cup` prints its own two lines when the console does not answer it or refuses
-it, and also exits with status 1.  An action the driver itself declines (a value it will not send,
-a `Nothing done.`) is not one of these.
+it, and also exits with status 1.  So does `--set-transmitter-type` with `-y` when the change
+would take the console's ISS away ([Moving the ISS](#moving-the-iss---set-transmitter-type)).
+Any other action the driver itself declines (a value it will not send, a `Nothing done.`) is
+not one of these.
 
 ## With an advantage console
 

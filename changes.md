@@ -4,6 +4,9 @@
 - ACTION REQUIRED if weewx.conf sets `loop_request` to anything but 1, 2 or
   3: the driver now stops at startup with an error that says so.  Set it to
   1, 2 or 3, or delete the line (the default is 1).
+- ACTION REQUIRED if a script runs `weectl device --set-transmitter-type` with
+  `-y` to turn off the console's only ISS or make it another station: that is
+  now refused, with exit status 1.  Run it without `-y`, at a terminal.
 - A third connection type, `type = advantage`, for an advantage console: a
   computer that listens to the Davis transmitters itself and answers on the
   network as a console does (the advantage-console program is still under
@@ -133,6 +136,19 @@
   whose counts cannot be is read as a protocol 3 record and logged (`ADVDMP:
   the record stamped ... has a reception block ...`).  A console that says 3, 2
   or 1 is read as before.
+- `weectl device --set-transmitter-type` asks before a change that leaves the
+  console with no ISS it is set to listen to: a warning above its usual
+  question, and with `-y` a refusal.  A Vantage Pro2 console left with no ISS
+  was measured to make channel 1 its ISS when channel 1 is free, and with two
+  channels set to ISS to follow the lower and not hear the other, so an ISS
+  moved by turning the old channel off first ended on channel 1 with every
+  outside reading missing.  The manual gives the order that is safe (the new
+  channel first, then the old one off), and the command points out a lower
+  channel that is also an ISS when a channel is set to ISS.
+- `weectl device --info` shows a transmitter whose type the console's table
+  gives as a number with no meaning (11 to 15) as `unknown` with the number,
+  where it ended in a traceback; `--set-transmitter-type` puts such an entry
+  right.
 - From an advantage console that speaks protocol 3 or later, each archive
   record's `rxCheckPercent` is worked out against the packets due in the time
   the console listened for the ISS, which the console now sends with the

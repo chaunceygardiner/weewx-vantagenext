@@ -1283,6 +1283,36 @@ class TestWindCupLocation:
         assert out.getvalue().startswith('Davis Vantage EEPROM settings:\n')
         assert capsys.readouterr().out == ''
 
+    def test_info_shows_a_transmitter_of_no_known_type(self, monkeypatch):
+        # As getStnTransmitters names a type the console's table gives as 13:
+        # the row is printed, and the report goes on past it.
+        station = bare_station(archive_interval_=300, altitude=11,
+                               altitude_vt=weewx.units.ValueTuple(11, 'foot', 'group_altitude'),
+                               altitude_unit='foot', rain_bucket_size='0.01 inches',
+                               rain_year_start=10, barometer_unit='inHg',
+                               temperature_unit='degree_F', rain_unit='inch',
+                               wind_unit='mile_per_hour')
+        station.port = ScriptedWrapper(NO_ANSWER * 3)
+
+        def unavailable(*args):
+            raise weewx.WeeWxIOError('no answer')
+        for name in ('getStnInfo', 'getDayJump', 'getRX', 'getBarData', 'getConsoleTime'):
+            monkeypatch.setattr(station, name, unavailable)
+        transmitters = [dict(transmitter_type='none', retransmit='N', repeater=None,
+                             listen='inactive') for unused in range(8)]
+        transmitters[1] = dict(transmitter_type='iss', retransmit='N', repeater=None,
+                               listen='active')
+        transmitters[5] = dict(transmitter_type='unknown 13', retransmit='N', repeater=None,
+                               listen='active')
+        monkeypatch.setattr(station, 'getStnTransmitters', lambda: transmitters)
+        monkeypatch.setattr(station, 'getStnCalibration', lambda: dict.fromkeys(
+            ('wind', 'inTemp', 'inHumid', 'outTemp', 'outHumid'), 0))
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert re.search(r'(?m)^ +6 +active +N +NONE +unknown 13 *$', out.getvalue())
+        assert re.search(r'(?m)^ +2 +active +N +NONE +iss *$', out.getvalue())
+        assert 'OFFSETS:' in out.getvalue()
+
     @pytest.mark.parametrize('error, raised', [
         (weewx.WeeWxIOError('no answer'), False), (KeyboardInterrupt(), True),
         (TypeError('not five figures'), True)])
@@ -1684,6 +1714,26 @@ class TestInfoCommands:
                                    'temp': 2, 'hum': 4}
         assert transmitters[2]['transmitter_type'] == 'none'
         assert transmitters[2]['listen'] == 'inactive'
+
+    def test_get_stn_transmitters_names_a_type_it_does_not_know(self):
+        # Types 11 to 15 have no name.  The entry is read, and so are the
+        # seven beside it: channel 2's ISS is still there to be found.
+        transmitter_data = bytearray(16)
+        transmitter_data[0] = 13 | (8 << 4)        # channel 1: type 13, repeater A
+        transmitter_data[1] = 0xFF
+        transmitter_data[2] = 0                    # channel 2: iss
+        transmitter_data[4] = 15                   # channel 3: type 15
+        for channel in range(4, 9):
+            transmitter_data[(channel - 1) * 2] = 10  # none
+        station = bare_station()
+        station.port = ScriptedWrapper(eeprom_reads(b'\x03', b'\x00', bytes(transmitter_data)))
+        transmitters = station.getStnTransmitters()
+        assert transmitters[0] == {'transmitter_type': 'unknown 13', 'repeater': 'A',
+                                   'listen': 'active', 'retransmit': 'N'}
+        assert transmitters[1] == {'transmitter_type': 'iss', 'repeater': None,
+                                   'listen': 'active', 'retransmit': 'N'}
+        assert transmitters[2]['transmitter_type'] == 'unknown 15'
+        assert [t['transmitter_type'] for t in transmitters[3:]] == ['none'] * 5
 
     def test_get_stn_transmitters_retransmit_id_3(self):
         # 0x18 holds the retransmit ID number, not a bitmask.  Value 3 means
