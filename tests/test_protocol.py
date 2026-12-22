@@ -1871,6 +1871,43 @@ class TestInit:
         station = VantageNext(type='serial', port='/dev/vantage')
         assert station.iss_id == 3
 
+    def test_a_console_whose_rain_collector_code_has_no_collector_starts(self, monkeypatch,
+                                                                         caplog):
+        # The whole constructor, as WeeWX runs it: bits 4 and 5 of the setup
+        # byte hold 3.  It raised KeyError here, and WeeWX did not start.
+        transmitter_data = bytearray(16)
+        port = ScriptedWrapper([WAKE, ACK, b'\x10'] + setup_reads(setup_bits=0x30)[1:]
+                               + eeprom_reads(b'\x01', b'\x00', bytes(transmitter_data)))
+        monkeypatch.setattr(VantageNext, '_port_factory', staticmethod(lambda vp_dict: port))
+        with caplog.at_level(logging.INFO, logger='vantagenext'):
+            station = VantageNext(type='serial', port='/dev/vantage')
+        assert (station.rain_bucket_type, station.rain_bucket_size) == (3, 'unknown')
+        errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+        assert errors == ["The rain collector code of the console is 3, which is none the "
+                          "driver knows (0, 1 or 2).  Rain is left out of what is read from it "
+                          "while it holds that code."]
+
+    def test_info_shows_a_rain_collector_code_with_no_collector(self, monkeypatch):
+        station = bare_station(archive_interval_=300, altitude=11,
+                               altitude_vt=weewx.units.ValueTuple(11, 'foot', 'group_altitude'),
+                               altitude_unit='foot', rain_bucket_size='unknown',
+                               rain_year_start=10, barometer_unit='inHg',
+                               temperature_unit='degree_F', rain_unit='inch',
+                               wind_unit='mile_per_hour')
+        station.port = ScriptedWrapper(NO_ANSWER * 3)
+
+        def unavailable(*args):
+            raise weewx.WeeWxIOError('no answer')
+        for name in ('getStnInfo', 'getDayJump', 'getStnTransmitters', 'getRX', 'getBarData',
+                     'getConsoleTime'):
+            monkeypatch.setattr(station, name, unavailable)
+        monkeypatch.setattr(station, 'getStnCalibration', lambda: dict.fromkeys(
+            ('wind', 'inTemp', 'inHumid', 'outTemp', 'outHumid'), 0))
+        out = io.StringIO()
+        VantageNextConfigurator.show_info(station, dest=out)
+        assert re.search(r'(?m)^ +Rain bucket type: +unknown$', out.getvalue())
+        assert 'OFFSETS:' in out.getvalue()
+
     def test_the_obsolete_options_are_warned_about_before_a_port_that_cannot_be_made(
             self, caplog):
         # A broken connection stops the driver at startup; the warnings about

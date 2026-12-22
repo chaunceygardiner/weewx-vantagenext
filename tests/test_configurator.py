@@ -154,6 +154,38 @@ class TestSetRetransmit:
         assert 'Unrecognized' in capsys.readouterr().out
 
 
+class TestSetBucket:
+
+    @staticmethod
+    def station(code, name):
+        station = RecordingStation()
+        station.rain_bucket_type, station.rain_bucket_size = code, name
+        return station
+
+    def test_a_console_with_a_code_of_no_collector_is_put_right(self, capsys):
+        # As _setup leaves a station whose console holds 3.
+        station = self.station(3, 'unknown')
+        VantageNextConfigurator.set_bucket(station, 0, True)
+        assert station.calls == [('setBucketType', 0)]
+        assert capsys.readouterr().out.startswith(
+            'Old rain bucket type is 3 (unknown), new one is 0 (0.01 inches).\n')
+
+    def test_the_same_code_is_nothing_done(self, capsys):
+        station = self.station(1, '0.2 mm')
+        VantageNextConfigurator.set_bucket(station, 1, True)
+        assert station.calls == []
+        assert 'Nothing done.' in capsys.readouterr().out
+
+    @pytest.mark.parametrize('code', [3, 7, -1])
+    def test_a_new_code_of_no_collector_reaches_the_drivers_own_refusal(self, capsys, code):
+        # The name printed for it is not what refuses it: setBucketType is,
+        # with "Invalid bucket code" (a fake here, which records the call).
+        station = self.station(0, '0.01 inches')
+        VantageNextConfigurator.set_bucket(station, code, True)
+        assert station.calls == [('setBucketType', code)]
+        assert ('new one is %d (unknown).' % code) in capsys.readouterr().out
+
+
 class TestSetTransmitterType:
 
     def test_iss_channel(self):
@@ -237,11 +269,12 @@ class TestTheIssIsNotTakenAwayUnasked:
         """With -y: the station after the command, and whether it was
         refused with the warning for the channel named, on the standard
         error, exit status 1, nothing written."""
-        # Retransmitting on channel 6, which no case names: channel 0 is
-        # then not taken for the retransmit channel of a console that has
-        # none (0), which is checked first.
-        station = RecordingStation(transmitters=table(**channels), retransmit_channel=6)
         channel = int(argument.split(',')[0])
+        # Retransmitting on a channel the case does not name: the command
+        # first refuses a change to the retransmit channel, and a console
+        # that retransmits on none says 0, which channel 0 would be taken for.
+        station = RecordingStation(transmitters=table(**channels),
+                                   retransmit_channel=5 if channel == 6 else 6)
         try:
             VantageNextConfigurator.set_transmitter_type(station, argument, True)
         except SystemExit as exited:
@@ -271,6 +304,8 @@ class TestTheIssIsNotTakenAwayUnasked:
         # Another entry of type iss with its bit clear may be an unused
         # channel: it is not counted.
         (dict(c1='iss-', c2='iss'), '2,10', True),
+        (dict(c2='iss', c6='iss-'), '2,3,1,1', True),
+        (dict(c2='iss-', c4='iss-'), '4,10', True),
         # The channel named with its bit clear or set and no other ISS: an
         # ISS the console made itself.
         (dict(c1='iss-'), '1,3,1,1', True),

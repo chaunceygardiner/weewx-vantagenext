@@ -381,6 +381,15 @@ class TestDecoders:
     def test_decode_rain_dashed_and_unknown_bucket(self):
         assert vantagenext._decode_rain({'r': 0xFFFF, 'bucket_type': 0}, 'r') is None
         assert vantagenext._decode_rain({'r': 100, 'bucket_type': 9}, 'r') is None
+        assert vantagenext._decode_rain({'r': 100, 'bucket_type': 3}, 'r') is None
+
+    def test_decode_rain_says_nothing_of_a_code_with_no_collector(self, caplog):
+        # It is asked for every rain value of every packet; the line is
+        # _set_rain_bucket's, said once.
+        with caplog.at_level(logging.DEBUG, logger='vantagenext'):
+            for code in (3, 9):
+                assert vantagenext._decode_rain({'r': 100, 'bucket_type': code}, 'r') is None
+        assert caplog.records == []
 
     def test_decode_windspeed_by_packet_type(self):
         assert vantagenext._decode_windSpeed_H({'w': 5, 'packet_type': 0}, 'w') == 5.0
@@ -625,6 +634,46 @@ class TestSetup:
         assert station.rain_year_start == 10
         assert station.altitude == 11
         assert station.barometer_unit == 'inHg'
+
+    BUCKET_LINE = ("The rain collector code of the console is 3, which is none the driver "
+                   "knows (0, 1 or 2).  Rain is left out of what is read from it while it "
+                   "holds that code.")
+
+    def test_a_rain_collector_code_with_no_collector_does_not_stop_the_driver(self, caplog):
+        # Regression: bits 4 and 5 of 0x2B can hold 3, which has no collector,
+        # and the name lookup raised KeyError at startup.
+        station = bare_station()
+        station.port = FakeEEPROMPort(make_eeprom(setup_bits=0x30))
+        with caplog.at_level(logging.INFO, logger='vantagenext'):
+            station._setup()
+        assert station.rain_bucket_type == 3
+        assert station.rain_bucket_size == 'unknown'
+        said = [r for r in caplog.records if 'rain collector' in r.getMessage()]
+        assert [(r.levelno, r.getMessage()) for r in said] == [(logging.ERROR, self.BUCKET_LINE)]
+        # The rest of the setup was read all the same.
+        assert station.archive_interval == 300 and station.rain_year_start == 10
+        caplog.clear()
+        # Rain is left out of what the station then decodes, and nothing else.
+        packet = station._unpackLoopPacket(make_loop1(dayRain=100, outTemp=725)[:95])
+        assert [k for k in packet if k.lower().endswith('rain') or k == 'rainRate'] == ['rain']
+        assert packet['rain'] is None and packet['outTemp'] == 72.5
+        record = station._unpackArchivePacket(make_archive_b(rain=3, outTemp=725))
+        assert 'rain' not in record and 'rainRate' not in record
+        assert record['outTemp'] == 72.5
+        # Said once, at the setup: not again for any rain value of any packet
+        # or record.
+        for unused in range(50):
+            station._unpackLoopPacket(make_loop1(dayRain=100)[:95])
+        assert [r.getMessage() for r in caplog.records] == []
+
+    @pytest.mark.parametrize('code, name', [(0, '0.01 inches'), (1, '0.2 mm'), (2, '0.1 mm')])
+    def test_a_known_rain_collector_code_says_nothing(self, caplog, code, name):
+        station = bare_station()
+        station.port = FakeEEPROMPort(make_eeprom(setup_bits=code << 4))
+        with caplog.at_level(logging.INFO, logger='vantagenext'):
+            station._setup()
+        assert (station.rain_bucket_type, station.rain_bucket_size) == (code, name)
+        assert [r for r in caplog.records if 'rain collector' in r.getMessage()] == []
 
     def test_wind_cup_zero_reports_unknown(self):
         # Regression: wind cup bits of 0 (0xC3 holding no type) used to raise

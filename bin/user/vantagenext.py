@@ -5870,6 +5870,36 @@ class VantageNext(weewx.drivers.AbstractDevice):
 
         return stnlat, stnlon, man_or_auto, dst, gmt_or_zone, zone_code, gmt_offset,tempLogging
 
+    NO_RAIN_COLLECTOR = ("The rain collector code of %s is %d, which is none the driver knows "
+                         "(0, 1 or 2).  Rain is left out of what is read from it while it "
+                         "holds that code.")
+
+    # The console the rain collector code held was read from, as a line
+    # names it; None until one has been taken.
+    _rain_bucket_of = None
+
+    def _set_rain_bucket(self, code):
+        """Take the rain collector code of the console being read: the one
+        place that does.  _setup calls it with the code it read, and with a
+        second console named so does the protocol when the console being
+        read says another (AdvantageProtocol._take_rain_bucket).
+
+        The code is two bits and the collectors are three.  A code with no
+        collector is named and said, not raised on: raised, it would stop
+        WeeWX at startup, and weectl device with it.  The rain decoders
+        leave every rain value out for such a code and say nothing
+        (_decode_rain): this line is the one that says it, once for each
+        time the code becomes one with no collector, and once for each
+        console that holds one when the console being read changes."""
+        self.rain_bucket_type = code
+        self.rain_bucket_size = VantageNext.rain_bucket_dict.get(code, 'unknown')
+        # Whose code it is: with two consoles that both hold a code with no
+        # collector, each is to be named, and the code alone would not tell
+        # the move from one to the other.
+        self._rain_bucket_of = getattr(self.port, 'named', 'the console')
+        if code not in VantageNext.rain_bucket_dict:
+            log.error(VantageNext.NO_RAIN_COLLECTOR, self._rain_bucket_of, code)
+
     def getStnTransmitters(self):
         """ Get the types of transmitters on the eight channels."""
 
@@ -6030,14 +6060,13 @@ class VantageNext(weewx.drivers.AbstractDevice):
         rain_unit_code        = (unit_bits & 0x20) >> 5
         wind_unit_code        = (unit_bits & 0xC0) >> 6
 
-        self.rain_bucket_type = (setup_bits & 0x30) >> 4
+        self._set_rain_bucket((setup_bits & 0x30) >> 4)
 
         self.barometer_unit   = VantageNext.barometer_unit_dict[barometer_unit_code]
         self.temperature_unit = VantageNext.temperature_unit_dict[temperature_unit_code]
         self.altitude_unit    = VantageNext.altitude_unit_dict[altitude_unit_code]
         self.rain_unit        = VantageNext.rain_unit_dict[rain_unit_code]
         self.wind_unit        = VantageNext.wind_unit_dict[wind_unit_code]
-        self.rain_bucket_size = VantageNext.rain_bucket_dict[self.rain_bucket_type]
 
         # Try to guess the ISS ID for gauging reception strength.  Only
         # channels the console is actually listening to are considered: an
@@ -6747,8 +6776,9 @@ def _decode_rain(p, k):
     elif p['bucket_type'] == 2:
         # 0.1 mm bucket
         return p[k] * 0.00393700787
-    else:
-        log.warning("Unknown bucket type %s" % p['bucket_type'])
+    # Any other code has no collector: no rain, and nothing said here, for
+    # every rain value of every packet (VantageNext._set_rain_bucket says it).
+    return None
 
 
 def _decode_windSpeed_H(p, k):
@@ -7140,8 +7170,13 @@ class AdvantageProtocol:
         """Decode rain by the bucket of the console being read, where the
         port knows it (a second console is named); else by the one _setup
         read."""
-        if self.port.rain_bucket is not None:
-            self.station.rain_bucket_type = self.port.rain_bucket
+        # Only when the code or the console differs from what is held, so
+        # that a code with no collector is said when it comes, and of each
+        # console that holds one, not with every batch.
+        if self.port.rain_bucket is not None and (
+                (self.port.rain_bucket, self.port.named)
+                != (self.station.rain_bucket_type, self.station._rain_bucket_of)):
+            self.station._set_rain_bucket(self.port.rain_bucket)
 
     def _leave_out(self, packet):
         """Take out of a packet or a record what is not to be used from the
@@ -8494,11 +8529,13 @@ class VantageNextConfigurator(weewx.drivers.AbstractConfigurator):
     def set_bucket(station, new_bucket_type, noprompt):
         """Set the bucket type on the console."""
 
+        # A new code with no collector is named here and refused below, by
+        # setBucketType, in the driver's own words.
         print("Old rain bucket type is %d (%s), new one is %d (%s)."
               % (station.rain_bucket_type,
                  station.rain_bucket_size,
                  new_bucket_type,
-                 VantageNext.rain_bucket_dict[new_bucket_type]))
+                 VantageNext.rain_bucket_dict.get(new_bucket_type, 'unknown')))
 
         if station.rain_bucket_type == new_bucket_type:
             print("Old and new bucket types are the same. Nothing done.")

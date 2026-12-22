@@ -114,6 +114,8 @@ over the serial link:
   temperature or humidity, and wind only from a wind station.
 - With two channels set to ISS it followed the lower one, though nothing was transmitting
   there, and did not hear the other.
+- Whether a channel is shown as `active` or `inactive` decided none of this on that
+  console: an ISS in its table was an ISS to it.
 
 So an ISS moved by turning the old channel off and then setting the new one ends on
 channel 1, with every outside reading missing.  **To move the ISS, set the new channel

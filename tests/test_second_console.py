@@ -957,6 +957,170 @@ class TestLoop:
             'LOOP: 9 packets not received: the console console2 sent nothing')
 
 
+class TestARainCollectorCodeWithNoCollector:
+    """A console whose setup holds 3 for its rain collector: the driver reads
+    it, leaves its rain out, and says so when the code comes, not with every
+    batch (VantageNext._set_rain_bucket)."""
+
+    LINE = ("The rain collector code of the console %s is 3, which is none the driver knows "
+            "(0, 1 or 2).  Rain is left out of what is read from it while it holds that code.")
+
+    @staticmethod
+    def said(caplog):
+        return [x for x in lines(caplog) if 'rain collector code' in x]
+
+    @staticmethod
+    def started(net):
+        """A station as WeeWX starts it: the port opened, then the driver's
+        own setup read from the console that answered, a tip every 30 s on
+        both consoles."""
+        for console in (net.first, net.second):
+            console.clicks = lambda t: (t - E) // 30
+        made = station(net)
+        made._setup()
+        return made
+
+    @staticmethod
+    def rain_of(read, since):
+        """The packets read since, as (whether a day's rain was decoded,
+        whether any rain was counted)."""
+        packets = [packet for when, packet in read.got if when >= since]
+        assert packets
+        return (all('dayRain' in packet for packet in packets),
+                any(packet.get('rain') for packet in packets))
+
+    def test_the_second_holds_it(self, net, caplog):
+        net.second.bucket = 3
+        with caplog.at_level(logging.INFO):
+            made = self.started(net)
+            read = Reader(net, made).until(70)
+            # On the first, whose code is 0: nothing said, rain read.
+            assert self.said(caplog) == [] and made.rain_bucket_size == '0.01 inches'
+            assert self.rain_of(read, 0) == (True, True)
+            net.first.stop()
+            read.until(200)
+            # On the second: said once, over many batches, and no rain.
+            assert made.port.on_second and len(read.from_second()) > 30
+            assert self.said(caplog) == [self.LINE % 'console2']
+            assert (made.rain_bucket_type, made.rain_bucket_size) == (3, 'unknown')
+            assert not any('dayRain' in packet or packet.get('rain')
+                           for _when, packet in read.got if 'inTemp' not in packet)
+            # Back on the first: rain again, the name right, nothing said.
+            net.first.start()
+            read.until(400)
+            assert not made.port.on_second
+            assert (made.rain_bucket_type, made.rain_bucket_size) == (0, '0.01 inches')
+            assert self.rain_of(read, 340) == (True, True)
+            assert self.said(caplog) == [self.LINE % 'console2']
+            # A second move to it: said once more.
+            net.first.stop()
+            read.until(600)
+            assert made.port.on_second
+            assert self.said(caplog) == [self.LINE % 'console2'] * 2
+
+    def test_the_first_holds_it_at_the_start_and_is_put_right(self, net, caplog):
+        net.first.bucket = 3
+        with caplog.at_level(logging.INFO):
+            made = self.started(net)
+            # The setup says it; the batches that follow hold the same code
+            # and say nothing more.
+            read = Reader(net, made).until(70)
+            assert self.said(caplog) == [self.LINE % 'console1']
+            assert (made.rain_bucket_type, made.rain_bucket_size) == (3, 'unknown')
+            assert self.rain_of(read, 0) == (False, False)
+            # Put right on a connection that stays up: taken with the next
+            # batch (200 packets, 400 s), the name with it, and nothing said.
+            net.first.bucket = 0
+            read.until(100)
+            assert made.rain_bucket_type == 3           # the batch in hand
+            read.until(900)
+            assert not made.port.on_second and not net.first.connects[1:]
+            assert (made.rain_bucket_type, made.rain_bucket_size) == (0, '0.01 inches')
+            assert self.rain_of(read, 840) == (True, True)
+            assert self.said(caplog) == [self.LINE % 'console1']
+
+    def test_a_program_writes_it_to_the_console_being_read(self, net, caplog):
+        with caplog.at_level(logging.INFO):
+            made = self.started(net)
+            read = Reader(net, made).until(70)
+            assert self.said(caplog) == []
+            net.first.bucket = 3
+            # With the next batch (200 packets, 400 s): said once, however
+            # many batches follow, and no rain.
+            read.until(1800)
+            assert not made.port.on_second and not net.first.connects[1:]
+            assert self.said(caplog) == [self.LINE % 'console1']
+            assert self.rain_of(read, 840) == (False, False)
+
+    def test_a_start_on_the_second_and_the_first_holds_it(self, net, caplog):
+        net.first.bucket = 3
+        net.first.stop()
+        with caplog.at_level(logging.INFO):
+            made = self.started(net)
+            read = Reader(net, made).until(70)
+            # The setup read the second, which is the one that answered.
+            assert made.port.on_second and self.said(caplog) == []
+            assert self.rain_of(read, 0) == (True, True)
+            net.first.start()
+            read.until(300)
+            assert not made.port.on_second
+            assert self.said(caplog) == [self.LINE % 'console1']
+            assert self.rain_of(read, 240) == (False, False)
+
+    def test_both_hold_it(self, net, caplog):
+        net.first.bucket = net.second.bucket = 3
+        with caplog.at_level(logging.INFO):
+            made = self.started(net)
+            read = Reader(net, made).until(70)
+            assert self.said(caplog) == [self.LINE % 'console1']
+            net.first.stop()
+            read.until(200)
+            # The code held does not change with the move, and the console
+            # does: the second is named too, once over many batches.
+            assert made.port.on_second and len(read.from_second()) > 30
+            assert self.said(caplog) == [self.LINE % 'console1', self.LINE % 'console2']
+            assert (made.rain_bucket_type, made.rain_bucket_size) == (3, 'unknown')
+            # And the first again when it is gone back to.
+            net.first.start()
+            read.until(400)
+            assert not made.port.on_second
+            assert self.said(caplog) == [self.LINE % 'console1', self.LINE % 'console2',
+                                         self.LINE % 'console1']
+            assert self.rain_of(read, 0) == (False, False)
+
+    def test_neither_holds_it(self, net, caplog):
+        net.second.bucket = 2
+        with caplog.at_level(logging.INFO):
+            made = self.started(net)
+            read = Reader(net, made).until(70)
+            net.first.stop()
+            read.until(200)
+            assert made.port.on_second and self.said(caplog) == []
+            assert (made.rain_bucket_type, made.rain_bucket_size) == (2, '0.1 mm')
+            # With the same code on both, a move says nothing either.
+            net.second.bucket = 0
+            net.first.start()
+            read.until(400)
+            net.first.stop()
+            read.until(600)
+            assert made.port.on_second and self.said(caplog) == []
+
+    def test_a_download_from_the_second_that_holds_it(self, net, caplog):
+        # The archive path takes the code as the LOOP path does: it is the
+        # first one WeeWX reaches after a start.
+        net.second.bucket = 3
+        with caplog.at_level(logging.INFO):
+            made = self.started(net)
+            net.first.stop()
+            net.sleep(6)
+            records = list(made.genArchiveRecords(E - 900))
+            assert made.port.on_second and len(records) == 3
+            assert not any('rain' in record or 'rainRate' in record for record in records)
+            assert all('outTemp' in record for record in records)
+            assert self.said(caplog) == [self.LINE % 'console2']
+            assert (made.rain_bucket_type, made.rain_bucket_size) == (3, 'unknown')
+
+
 class TestRecords:
 
     @staticmethod

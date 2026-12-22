@@ -149,6 +149,16 @@
   gives as a number with no meaning (11 to 15) as `unknown` with the number,
   where it ended in a traceback; `--set-transmitter-type` puts such an entry
   right.
+- A console whose setup holds a rain collector code with no collector (3) no
+  longer stops the driver at startup, nor `weectl device`: the driver starts,
+  says so in one ERROR line (`The rain collector code of ... is ...`), reads
+  everything but rain, and `weectl device --set-bucket` puts the code right.
+  `--info` shows the rain bucket type as `unknown`.  With a second console
+  named, the line is said when the console being read begins to say such a
+  code, and of each console that holds one when the driver moves to it.  The
+  `Unknown bucket type` warning, which would have come several
+  times with every packet, is gone.  A Davis console's keys cannot set such a
+  code; an advantage console keeps one a program writes to it.
 - From an advantage console that speaks protocol 3 or later, each archive
   record's `rxCheckPercent` is worked out against the packets due in the time
   the console listened for the ISS, which the console now sends with the
