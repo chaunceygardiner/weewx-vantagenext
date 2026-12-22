@@ -158,7 +158,7 @@
   code, and of each console that holds one when the driver moves to it.  The
   `Unknown bucket type` warning, which would have come several
   times with every packet, is gone.  A Davis console's keys cannot set such a
-  code; an advantage console keeps one a program writes to it.
+  code.
 - From an advantage console that speaks protocol 3 or later, each archive
   record's `rxCheckPercent` is worked out against the packets due in the time
   the console listened for the ISS, which the console now sends with the
