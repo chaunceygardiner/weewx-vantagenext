@@ -3464,10 +3464,13 @@ class TestProtocol4Records:
         # The first thing wrong is the one named.
         ({1: (2, 2, 1, 0), 2: (1, 115, 114, 0)},
          'ID 1: type 2, 2 heard, 1 due, 0 not listened for'),
-        # Not exactly one ISS.
-        ({3: (4, 108, 112, 3)}, '0 of its stations are the ISS'),
-        ({}, '0 of its stations are the ISS'),
+        # More than one ISS.
         ({2: ISS, 3: ISS}, '2 of its stations are the ISS'),
+        ({1: ISS, 4: ISS, 8: ISS}, '3 of its stations are the ISS'),
+        # No ISS, and ID 1 free: stations elsewhere, and none at all.
+        ({3: (4, 108, 112, 3)}, 'no ISS, and no station on ID 1'),
+        ({2: (3, 105, 112, 2), 8: (4, 30, 40, 0)}, 'no ISS, and no station on ID 1'),
+        ({}, 'no ISS, and no station on ID 1'),
     ])
     def test_a_block_the_consoles_rules_do_not_allow_is_not_used(self, stations, wrong, caplog):
         kw = dict(listened=85, iss_secs=85, block=dict(outHumidity=456), outTemp=710,
@@ -3492,6 +3495,38 @@ class TestProtocol4Records:
             (record,) = self.download([record_4(self.E, stations)])
         assert lines(caplog) == []
         assert ('rxCheckPercent' in record) == (stations != {2: (1, 0, 0, 0)})
+
+    @pytest.mark.parametrize('times, samples', [
+        # As a console set up with no ISS sends it: the ISS's listening time
+        # a dash and no wind samples.
+        ((300, 300, DASH), 0),
+        # Whatever the listening block and the wind samples say, no figure
+        # is made of them for an ISS the record does not name.
+        ((300, 300, 300), 114),
+    ])
+    def test_a_record_that_names_no_iss_has_its_stations_figures(self, times, samples, caplog):
+        # A console set up with no ISS, as a Davis console can be, which
+        # then has another station on ID 1: a temperature and humidity
+        # station there and a wind station on ID 4, whatever iss_id says.
+        stations = {1: (3, 105, 112, 2), 4: (4, 30, 40, 0)}
+        for attrs in (dict(iss_id=2), dict(iss_id=1), dict(iss_id=4)):
+            with caplog.at_level(logging.INFO):
+                (record,) = self.download(
+                    [record_4(self.E, stations, *times, wind_samples=samples)], **attrs)
+            assert {k: v for k, v in record.items() if k.startswith('rxCheckPercent')} == {
+                'rxCheckPercentId1': 93.75, 'rxCheckPercentId4': 75.0}
+            assert record['dateTime'] == self.E and record['interval'] == 5
+        assert lines(caplog) == []
+
+    def test_a_station_on_id_1_alone_and_no_iss_is_allowed(self, caplog):
+        # The least such a list holds; nothing yet due is no fault either.
+        for station, figures in (((3, 105, 112, 2), {'rxCheckPercentId1': 93.75}),
+                                 ((3, 0, 0, 0), {})):
+            with caplog.at_level(logging.INFO):
+                (record,) = self.download(
+                    [record_4(self.E, {1: station}, 300, 300, DASH, wind_samples=0)])
+            assert {k: v for k, v in record.items() if k.startswith('rxCheckPercent')} == figures
+        assert lines(caplog) == []
 
     @pytest.mark.parametrize('good_times, good_stations', [
         (True, True), (True, False), (False, True), (False, False)])

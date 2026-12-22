@@ -125,7 +125,8 @@
   the change, and `iss_id` plays no part: the record says which transmitter was
   the ISS.  Only a record in which no packet of the ISS was due has none (the
   console had not yet found the ISS, after its receiver started or after its
-  list of stations was changed).  Each record also carries the same
+  list of stations was changed), and neither has a record from a console set up
+  with no ISS, which has the figures of the stations it does have.  Each record also carries the same
   figure for every station the console listens to, the ISS among them, as
   `rxCheckPercentId1` to `rxCheckPercentId8` by transmitter ID.  WeeWX's
   database has no column for those: the manual says how to add one.  A record

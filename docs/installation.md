@@ -233,12 +233,14 @@ What `type = advantage` changes:
   ISS, so `iss_id` plays no part in the figure.  A record in whose interval the console's
   list of stations was changed has its figure from the packets since the change.  Only a
   record in which no packet of the ISS was due has none: the console had not yet found the
-  ISS, after its receiver started or after its list of stations was changed.
+  ISS, after its receiver started or after its list of stations was changed.  A console set
+  up with no ISS is the other case: none of its records has one.
 
   Each record also carries the same figure for every station, by transmitter ID:
   `rxCheckPercentId1` to `rxCheckPercentId8`.  The ISS has one too, so with the ISS on ID 2
   `rxCheckPercentId2` is the same number as `rxCheckPercent`.  An ID the console does not
-  listen to has none, and neither has a station with no packet due in the record.  WeeWX's
+  listen to has none, and neither has a station with no packet due in the record.  A console
+  set up with no ISS sends the figures of the stations it has.  WeeWX's
   database has no column for these names: they reach every service that sees the record,
   and are stored only once you add a column, with WeeWX stopped:
 

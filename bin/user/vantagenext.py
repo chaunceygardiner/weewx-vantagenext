@@ -697,7 +697,8 @@ class EthernetWrapper(BaseWrapper):
 #                       ISS as the record has it, whatever iss_id is now.
 #                       No figure when none was due (the ISS not yet found,
 #                       after the receiver started or after the list of
-#                       stations changed).  No figure is made of
+#                       stations changed), nor when no slot's type is 1 (a
+#                       console set up with no ISS).  No figure is made of
 #                       the wind samples or of the ISS's listening time: the
 #                       record of an interval in which the list of stations
 #                       changed has counts since the change, and its figure
@@ -714,7 +715,13 @@ class EthernetWrapper(BaseWrapper):
 #   not listened for    not used, but in the check that follows.
 #
 # The console holds, for a slot with a station, 0 <= heard <= due <= 32,766
-# and 0 <= not listened for <= due - heard, and names exactly one ISS.  A
+# and 0 <= not listened for <= due - heard, and names one ISS or, set up
+# with none (as a Davis console can be, its outside values then dashes),
+# none: never two, and none only with another station on ID 1 (a Davis
+# console with no ISS and ID 1 free makes ID 1 its ISS, so a list with no
+# ISS always has a station there, and no list is empty).  The other
+# stations of a record that names none have their figures as in any
+# record.  A
 # block outside those, or a type 0 whose counts are not all dashes, is a
 # fault in the console: it is not used, the record is read as protocol 3's,
 # and a line says so (_reception_block).  The two blocks are checked each on
@@ -7452,8 +7459,10 @@ class AdvantageProtocol:
             if not allowed and wrong is None:
                 wrong = ("ID %d: type %d, %d heard, %d due, %d not listened for"
                          % (index + 1, kind, heard, due, busy))
-        if wrong is None and isses != 1:
+        if wrong is None and isses > 1:
             wrong = "%d of its stations are the ISS" % isses
+        if wrong is None and not isses and fields[0] == 0:
+            wrong = "no ISS, and no station on ID 1"
         if wrong is None:
             return stations
         log.error("ADVDMP: the record stamped %d has a reception block the console's rules "
