@@ -36,8 +36,9 @@ from common import (ACK, ADV_E, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrap
                     bare_station, make_block, make_combined_frame, make_frame, make_frame_5,
                     make_frame_7,
                     make_loop1, make_loop2, make_record_2, make_record_3, make_record_4,
-                    extras_block, make_record_5, make_record_8, make_stamped_record, means_block,
-                    reply_reads, setup_reads, waiting_frames, with_crc)
+                    extras_block, make_record_5, make_record_8, make_record_9,
+                    make_stamped_record, means_block,
+                    reply_reads, setup_reads, ups_loop_block, waiting_frames, with_crc)
 
 import vantagenext
 from vantagenext import (AdvantageProtocol, AdvantageWrapper, DavisProtocol, VantageNext,
@@ -2412,14 +2413,14 @@ class TestWeectlDevice:
 
         def reopened():
             console.console_name, console.console_version = 'console1', '1.0'
-            console.console_protocol = 9
+            console.console_protocol = 10
             raise weewx.WeeWxIOError('no answer')
         station.getFirmwareDate = reopened
         out = io.StringIO()
         VantageNextConfigurator.show_info(station, dest=out)
         assert ('      Name:                         console1\n'
                 '      Version:                      1.0\n'
-                '      Protocol:                     9 (this driver speaks 8 to it)\n'
+                '      Protocol:                     10 (this driver speaks 9 to it)\n'
                 ) in out.getvalue()
 
     def test_the_highest_protocol_is_the_newest_the_connection_asks_in(self):
@@ -2434,8 +2435,8 @@ class TestWeectlDevice:
                 == ScriptedAdvantage(console_protocol=highest).frame_size())
 
     @pytest.mark.parametrize('says, row', [
-        (1, '1'), (5, '5'), (6, '6'), (7, '7'), (8, '8'),
-        (9, '9 (this driver speaks 8 to it)')])
+        (1, '1'), (5, '5'), (6, '6'), (7, '7'), (8, '8'), (9, '9'),
+        (10, '10 (this driver speaks 9 to it)')])
     def test_info_says_which_protocol_is_spoken_to_a_console_that_says_a_later_one(
             self, says, row):
         console = _InfoConsole(self.T)
@@ -2448,6 +2449,7 @@ class TestWeectlDevice:
         assert console.wants_protocol_5() == (says >= 5)
         assert console.wants_protocol_7() == (says >= 7)
         assert console.wants_protocol_8() == (says >= 8)
+        assert console.wants_protocol_9() == (says >= 9)
 
     def test_a_difference_that_rounds_to_nothing_has_no_minus_sign(self):
         station = self.info_station(_InfoConsole(self.T - 0.004))
@@ -2807,6 +2809,13 @@ def record_8(epoch, extra_temps=(), extra_humids=(), means=(), stations=None, li
                          means_block(*means), extras_block(extra_temps, extra_humids), epoch)
 
 
+def record_9(epoch, ups=(0x7fff,) * 4, thsw=0x7fff, flags=0x7fff, **record_8_arguments):
+    """A protocol 9 record: as record_8(), with the UPS block, THSW and the
+    transmitters' battery flags (those not given are dashes)."""
+    return make_record_9(record_8(epoch, **record_8_arguments),
+                         ups_loop_block(ups, thsw, flags))
+
+
 def combined_5(epoch, radiation=0x7fff, uv=0x7fff, loop1=None, loop2=None, block=None):
     """A protocol 5 frame: as combined(), with the packet's finer radiation
     and UV (one not given is the dash)."""
@@ -2909,19 +2918,21 @@ class TestTheConnectionsProtocol:
             100 if seven else 36 if five else 4 if two else 3,
             b' %d' % ADV_E if last_stamp else b'')]
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     def test_the_download_request_and_records_follow_the_number(self, monkeypatch, protocol):
         two, three, four, five = protocol >= 2, protocol >= 3, protocol >= 4, protocol >= 5
-        eight = protocol >= 8
-        sent = (record_8(ADV_E, {4: 701}, block=dict(outHumidity=456), outTemp=710) if eight
+        eight, nine = protocol >= 8, protocol >= 9
+        sent = (record_9(ADV_E, thsw=-123, extra_temps={4: 701}, block=dict(outHumidity=456),
+                         outTemp=710) if nine
+                else record_8(ADV_E, {4: 701}, block=dict(outHumidity=456), outTemp=710) if eight
                 else record_5(ADV_E, block=dict(outHumidity=456), outTemp=710) if five
                 else record_4(ADV_E, block=dict(outHumidity=456), outTemp=710) if four
                 else record_3(ADV_E, block=dict(outHumidity=456), outTemp=710) if three
                 else record_2(ADV_E, block=dict(outHumidity=456), outTemp=710) if two
                 else make_stamped_record(archive_record_at(
                     datetime.datetime.fromtimestamp(ADV_E), outTemp=710), ADV_E))
-        assert len(sent) == (168 if eight else 150 if five else 142 if four else 86 if three else 80 if two
-                             else 56)
+        assert len(sent) == (180 if nine else 168 if eight else 150 if five else 142 if four
+                             else 86 if three else 80 if two else 56)
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % protocol, b'\n\r', ACK]
                                    + advdmp_reply([sent], False))
         wrapper.openPort()
@@ -2932,10 +2943,12 @@ class TestTheConnectionsProtocol:
         assert got[0]['outHumidity'] == pytest.approx(45.6 if two else 0.0)
         assert wrapper.wants_protocol_3() == three and wrapper.wants_protocol_4() == four
         assert wrapper.wants_protocol_5() == five and wrapper.wants_protocol_8() == eight
+        assert wrapper.wants_protocol_9() == nine
         assert got[0].get('extraTemp4') == (70.1 if eight else None)
+        assert got[0].get('THSW') == (-12.3 if nine else None)
         assert made[0].sent[2:] == [b'\n', b'ADVDMP %d 512%s\n' % (
-            ADV_E - 300, b' 188' if eight else b' 60' if five else b' 28' if four else b' 12' if three
-            else b' 4' if two else b'')]
+            ADV_E - 300, b' 508' if nine else b' 188' if eight else b' 60' if five
+            else b' 28' if four else b' 12' if three else b' 4' if two else b'')]
 
     @pytest.mark.parametrize('protocol, options, logged', [
         (2, {'loop_request': '3'}, True), (3, {'loop_request': '1'}, True),
@@ -2963,7 +2976,7 @@ class TestTheConnectionsProtocol:
         assert wrapper.console_name is None and wrapper.console_version is None
         assert not wrapper.wants_protocol_3() and not wrapper.wants_protocol_4()
         assert not wrapper.wants_protocol_5() and not wrapper.wants_protocol_7()
-        assert not wrapper.wants_protocol_8()
+        assert not wrapper.wants_protocol_8() and not wrapper.wants_protocol_9()
         assert wrapper.frame_size() == 105
         # Closed.
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % 2])
@@ -4757,4 +4770,246 @@ class TestTheExtrasBlock:
         got = list(station.protocol.archive_records(ADV_E - 300))
         assert [r['dateTime'] for r in got] == [ADV_E + 300 * n for n in range(512)]
         assert [r['extraTemp7'] for r in got] == pytest.approx([n / 10.0 for n in range(512)])
+        assert made[0].recvs == []
+
+
+# ===============================================================================
+#      Protocol 9: the UPS, THSW and the battery flags in an archive record
+# ===============================================================================
+
+# The whole reply to "ADVDMP 1794743700 512 508" from an archive of two
+# records, made by the console's own code from records with the six fields
+# set to known values (2026-12-23): the ACK, the count, the more flag, two
+# records of 180 bytes, the CRC.  The first has every one of the six, THSW
+# below zero and ID 3's battery low; the second has none.
+MADE_REPLY_9 = bytes.fromhex(
+    '060200006f35b004c201c701c00102000c006573c8007200bd02272e0d140c0b1f03f00023c1ffffffffffff'
+    'ffff0028ff9fffffffffffffc8018101ad02ff7fff7f9401ff7f7d000e01f800f48104002c012c012c0100ff'
+    '7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff'
+    '7fff7f00ff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7f54158007e8030100'
+    '85ff0400c09ef96a6f35b504ff7f0080ff7f000000000000ff7f2100ff7fffffff0500ffff00ff7fffc1ffff'
+    'ffffffffffff00ffffffffffffffffffff7fff7fff7fff7fff7fff7fff7fff7f6801ff7fffffff7f55002c01'
+    '530000ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f00ff7fff7fff7f'
+    '00ff7fff7fff7f00ff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7fff7f'
+    'ff7fff7fff7fff7fec9ff96af143')
+
+# The whole reply of a running advantage console (2026-12-23 09:48 PST,
+# protocol 9) to "ADVDMP 1798044900 3 508": three records and more to come.
+# The third is from a stop of the receiver that a second console filled: its
+# UPS block is all dashes beside a THSW.
+CAPTURED_REPLY_9 = bytes.fromhex(
+    '06030001973584035f0161015d01000000009d763b007200b4022b5d01020c0c0100610007c1ffffffffffff'
+    'ffff002a319d9effffffffffa403ad019e02a702ff7f9f01ea01070003010d0123a204002c012c012c0100ff'
+    '7fff7fff7f0172007200000004700070000000046d006d00000000ff7fff7fff7f00ff7fff7fff7f00ff7fff'
+    '7fff7f00ff7fff7fff7f53020e00c7034800ff7fff7fff7fff7fff7fff7fff7fff7fff7f54158007e8030000'
+    '4a01000010fe2b6b97358903650168016101000000009d765c005f00b4022b5d01020c0b0800860008c1ffff'
+    'ffffffffffff002a329d9effffffffffa603af019f02a802ff7fa101ef0109000d01fa0025a20400f8002c01'
+    'f80000ff7fff7fff7f015f005f000000045c005c000000045b005b00000000ff7fff7fff7f00ff7fff7fff7f'
+    '00ff7fff7fff7f00ff7fff7fff7f99034d0038055000ff7fff7fff7fff7fff7fff7fff7fff7fff7f54158007'
+    'e8030000540100003cff2b6b97358e0374018201680100000000a176c4000000ff7fff5e01020d0d0900d100'
+    '09c1ffffffffffffffff002a329d9effffffffffaa03ff7fa102a902ff7fa801f30109002f01250147a20400'
+    '00002c01000000ff7fff7fff7f01000000000000040000000000000400000000000000ff7fff7fff7f00ff7f'
+    'ff7fff7f00ff7fff7fff7f00ff7fff7fff7fab0756002c085800ff7fff7fff7fff7fff7fff7fff7fff7fff7f'
+    'ff7fff7fff7fff7f6c01000068002c6b16cc')
+
+
+class TestARecordsUpsAndLoopBlocks:
+    """A protocol 9 record's UPS values, THSW and transmitter battery flags,
+    through the real download."""
+
+    E = ADV_E
+    NAMES = ('consBatteryVoltage', 'upsRuntime', 'upsCharge', 'upsOnBattery', 'THSW',
+             'txBatteryStatus')
+    ALL = dict(ups=(5460, 1920, 1000, 1), thsw=-123, flags=4)
+    ALL_READ = dict(consBatteryVoltage=54.6, upsRuntime=11520, upsCharge=100.0, upsOnBattery=1,
+                    THSW=-12.3, txBatteryStatus=4)
+
+    def download(self, records, console_protocol=9, after=None, **attrs):
+        attrs.setdefault('iss_id', 2)
+        station = station_on(advdmp_reads(records), console_protocol=console_protocol, **attrs)
+        return list(station.protocol.archive_records(self.E - 300 if after is None else after))
+
+    def a_reply(self, reply, after):
+        # A whole reply as the console sent it: the ACK, the header, the rest.
+        # Then, for one that says there are more, a request that brings none.
+        station = station_on([WAKE, reply[:1], reply[1:4], reply[4:]] + advdmp_reads([]),
+                             console_protocol=9, iss_id=2)
+        got = list(station.protocol.archive_records(after))
+        return station, got
+
+    def six(self, record):
+        return {name: record[name] for name in self.NAMES if name in record}
+
+    def test_the_specifications_layout(self):
+        assert ups_loop_block((5460, 1920, 1000, 1), -123, 4) == bytes.fromhex(
+            '5415' '8007' 'E803' '0100' '85FF' '0400')
+        assert ups_loop_block() == bytes.fromhex('FF7F' * 6)
+        built = record_9(self.E, extra_temps={4: 701}, **self.ALL)
+        assert len(built) == 180 and built[164:176] == ups_loop_block(**self.ALL)
+        assert built[:164] + built[176:] == record_8(self.E, {4: 701})
+        assert vantagenext.ADVANTAGE_RECORD_9 == 180
+
+    def test_the_reply_the_consoles_code_made(self, caplog):
+        assert len(MADE_REPLY_9) == 1 + 3 + 2 * 180 + 2
+        with caplog.at_level(logging.INFO):
+            station, (first, second) = self.a_reply(MADE_REPLY_9, 1794743700)
+        assert station.port.writes[1] == b'ADVDMP 1794743700 512 508\n'
+        assert [first['dateTime'], second['dateTime']] == [1794744000, 1794744300]
+        assert self.six(first) == pytest.approx(self.ALL_READ)
+        # Each 0x7FFF: no key, where a None would stop WeeWX filling it in.
+        assert self.six(second) == {}
+        assert first['outTemp'] == pytest.approx(45.0)
+        # The rig's records have no station in their reception block, which
+        # is said of each; nothing is said of the UPS or the flags.
+        assert len(lines(caplog)) == 2 and all('reception block' in x for x in lines(caplog))
+
+    def test_the_types_are_a_loop_packets(self):
+        (record,) = self.download([record_9(self.E, **self.ALL)])
+        assert {name: type(record[name]) for name in self.NAMES} == dict(
+            consBatteryVoltage=float, upsRuntime=int, upsCharge=float, upsOnBattery=int,
+            THSW=float, txBatteryStatus=int)
+
+    def test_the_captured_reply(self, caplog):
+        assert len(CAPTURED_REPLY_9) == 1 + 3 + 3 * 180 + 2
+        stamps = [1798045200, 1798045500, 1798045800]
+        with caplog.at_level(logging.INFO):
+            station, got = self.a_reply(CAPTURED_REPLY_9, 1798044900)
+        assert [r['dateTime'] for r in got] == stamps
+        assert [w for w in station.port.writes if w != b'\n'] == [
+            b'ADVDMP 1798044900 512 508\n', b'ADVDMP 1798045800 512 508\n']
+        assert lines(caplog) == []
+        running = dict(consBatteryVoltage=54.6, upsRuntime=11520, upsCharge=100.0,
+                       upsOnBattery=0, txBatteryStatus=0)
+        assert [self.six(r) for r in got] == [
+            pytest.approx(dict(running, THSW=33.0)), pytest.approx(dict(running, THSW=34.0)),
+            # The fill: the UPS unknown, no key for it, beside a THSW.
+            pytest.approx(dict(THSW=36.4, txBatteryStatus=0))]
+        # What protocol 8 gave of the same records is as it was.
+        older = self.download([r[:164] + r[176:] for r in
+                               (CAPTURED_REPLY_9[4 + 180 * n:184 + 180 * n] for n in range(3))],
+                              console_protocol=8, after=1798044900)
+        assert [{k: v for k, v in r.items() if k not in self.NAMES} for r in got] == older
+        assert all(self.six(r) == {} for r in older)
+
+    @pytest.mark.parametrize('dashed', NAMES)
+    def test_a_dash_leaves_its_field_out_and_no_other(self, dashed, caplog):
+        at = self.NAMES.index(dashed)
+        raw = [5460, 1920, 1000, 1, -123, 4]
+        raw[at] = DASH
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_9(self.E, tuple(raw[:4]), raw[4], raw[5])])
+        assert dashed not in record
+        assert self.six(record) == pytest.approx(
+            {name: value for name, value in self.ALL_READ.items() if name != dashed})
+        assert lines(caplog) == []
+
+    def test_zeros_are_values(self):
+        (record,) = self.download([record_9(self.E, (0, 0, 0, 0), 0, 0)])
+        assert self.six(record) == dict(consBatteryVoltage=0.0, upsRuntime=0, upsCharge=0.0,
+                                        upsOnBattery=0, THSW=0.0, txBatteryStatus=0)
+
+    @pytest.mark.parametrize('ups', [
+        (-1, 1920, 1000, 1), (5460, -6, 1000, 0), (5460, 1920, -32768, 0), (5460, 1920, 1000, 2),
+        (DASH, DASH, DASH, -1)])
+    def test_a_ups_block_outside_the_consoles_rules_is_not_used(self, ups, caplog):
+        with caplog.at_level(logging.INFO):
+            first, second = self.download([record_9(self.E, ups, -123, 4),
+                                           record_9(self.E + 300, **self.ALL)])
+        # None of the four, so that WeeWX fills them in; the LOOP block's
+        # two are their own.
+        assert self.six(first) == pytest.approx(dict(THSW=-12.3, txBatteryStatus=4))
+        assert self.six(second) == pytest.approx(self.ALL_READ)
+        assert lines(caplog) == [
+            "ADVDMP: the record stamped %d has a UPS block the console's rules do not allow "
+            "(%d, %d, %d and %d).  It is not used." % ((self.E,) + ups)]
+
+    @pytest.mark.parametrize('flags', [256, -1, 32766, -32768])
+    def test_flags_that_are_not_a_byte_are_not_used(self, flags, caplog):
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_9(self.E, (5460, 1920, 1000, 1), -123, flags)])
+        assert self.six(record) == pytest.approx(
+            {name: value for name, value in self.ALL_READ.items() if name != 'txBatteryStatus'})
+        assert lines(caplog) == [
+            "ADVDMP: the record stamped %d has transmitter battery flags the console's rules "
+            "do not allow (%d).  They are not used." % (self.E, flags)]
+
+    def test_every_flag_and_the_limits_are_read(self):
+        (record,) = self.download([record_9(self.E, (32766, 32766, 32766, 1), -32768, 255)])
+        assert self.six(record) == pytest.approx(dict(
+            consBatteryVoltage=327.66, upsRuntime=196596, upsCharge=3276.6, upsOnBattery=1,
+            THSW=-3276.8, txBatteryStatus=255))
+
+    def test_a_record_that_cannot_be_decoded_says_nothing_of_its_blocks(self, caplog):
+        # Its type byte is neither rev A's nor rev B's.
+        bad = record_9(self.E, (5460, 1920, 1000, 2), -123, 256, download_record_type=7)
+        with caplog.at_level(logging.INFO):
+            got = self.download([bad, record_9(self.E + 300, **self.ALL)])
+        assert [r['dateTime'] for r in got] == [self.E + 300]
+        assert len(lines(caplog)) == 1 and 'could not be decoded' in lines(caplog)[0]
+
+    def test_the_second_consoles_ups_is_left_out_and_its_thsw_and_flags_are_not(
+            self, monkeypatch):
+        # Another computer's UPS: see "A second console".  What is left out
+        # of its LOOP packets is left out of its records.
+        monkeypatch.setattr(ScriptedAdvantage, 'left_out', vantagenext.SECOND_LEFT_OUT)
+        (record,) = self.download([record_9(self.E, **self.ALL)])
+        assert self.six(record) == pytest.approx(dict(THSW=-12.3, txBatteryStatus=4))
+
+    def test_what_the_earlier_protocols_give_still_applies(self):
+        (record,) = self.download([record_9(
+            self.E, extra_temps={4: 701}, extra_humids={3: 451}, means=(595, DASH, 633, DASH),
+            stations={2: (1, 113, 114, 0)}, listened=3300, interval_secs=3300, iss_secs=3300,
+            block=dict(outHumidity=456), outTemp=710, radiation=60, highRadiation=63,
+            **self.ALL)])
+        assert record['dateTime'] == self.E and record['interval'] == 55
+        assert record['outHumidity'] == pytest.approx(45.6)
+        assert record['outTemp'] == pytest.approx(71.0)
+        assert record['rxCheckPercent'] == pytest.approx(11300 / 114.0)
+        assert record['radiation'] == 59.5 and record['highRadiation'] == 63.3
+        assert record['extraTemp4'] == 70.1 and record['extraHumid3'] == 45.1
+        assert self.six(record) == pytest.approx(self.ALL_READ)
+
+    def test_a_console_that_says_8_is_asked_as_before(self):
+        station = station_on(advdmp_reads([record_8(self.E, {4: 701})]), console_protocol=8,
+                             iss_id=2)
+        (record,) = station.protocol.archive_records(self.E - 300)
+        assert station.port.writes[-1] == b'ADVDMP %d 512 188\n' % (self.E - 300)
+        assert self.six(record) == {} and record['extraTemp4'] == 70.1
+
+    def test_a_dumped_record_carries_the_blocks_values(self):
+        station = station_on(advdmp_reads([record_9(self.E, **self.ALL)]),
+                             console_protocol=9, iss_id=2)
+        (record,) = station.protocol.archive_dump()
+        assert station.port.writes[-1] == b'ADVDMP 0 512 508\n'
+        assert self.six(record) == pytest.approx(self.ALL_READ)
+
+    def test_a_console_upgraded_from_8_to_9_is_asked_508_on_its_new_connection(
+            self, monkeypatch, sleeps):
+        _Monotonic(monkeypatch)
+        wrapper, made = wrapper_on(
+            monkeypatch,
+            [b'\n\r', ID2 % 8, b'\n\r', ACK] + advdmp_reply([record_8(ADV_E)], True) + [b''],
+            [b'\n\r', ID2 % 9, b'\n\r', ACK]
+            + advdmp_reply([record_9(ADV_E + 300, thsw=-123)], False))
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3, archive_interval_=300, iss_id=2)
+        first, record = station.protocol.archive_records(ADV_E - 300)
+        assert first['dateTime'] == ADV_E and self.six(first) == {}
+        assert record['dateTime'] == ADV_E + 300 and self.six(record) == {'THSW': -12.3}
+        assert [[w for w in m.sent if w.startswith(b'ADVDMP')] for m in made] == [
+            [b'ADVDMP %d 512 188\n' % (ADV_E - 300)], [b'ADVDMP %d 512 508\n' % ADV_E]]
+
+    def test_the_largest_reply_is_read_whole(self, monkeypatch):
+        # 512 records: 92,166 bytes with the ACK and the header.
+        records = [record_9(ADV_E + 300 * n, thsw=n) for n in range(512)]
+        header, body = advdmp_reply(records, False)
+        assert len(ACK + header + body) == 92166
+        wrapper, made = wrapper_on(
+            monkeypatch, [b'\n\r', ID2 % 9, b'\n\r', ACK, header]
+            + [body[at:at + 4096] for at in range(0, len(body), 4096)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3, archive_interval_=300, iss_id=2)
+        got = list(station.protocol.archive_records(ADV_E - 300))
+        assert [r['dateTime'] for r in got] == [ADV_E + 300 * n for n in range(512)]
+        assert [r['THSW'] for r in got] == pytest.approx([n / 10.0 for n in range(512)])
         assert made[0].recvs == []

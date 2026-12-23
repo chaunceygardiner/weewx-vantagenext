@@ -292,15 +292,15 @@ What `type = advantage` changes:
   answering, or has lost the UPS) is None, the voltage included: a console's ordinary LOOP
   packet would say 0 volts.
 
-  WeeWX makes each record's value from the LOOP packets of its interval (records the
-  console sends carry none).  The driver tells WeeWX how: the last runtime and charge of
-  the interval, as WeeWX already does for the voltage, and for `upsOnBattery` 1 if the UPS
-  was on battery at any time in it.  The last value is the last one known, so a record in
-  which apcupsd stopped answering part way through holds the value read before it did, and
-  a record in which no value was known holds none.  This assumes `loop_hilo` is on, as it
-  is unless weewx.conf turns it off.  An `[Accumulator]` entry in weewx.conf that names one
-  of the three replaces the driver's for that field whole, as such an entry replaces
-  WeeWX's own, so give it an `extractor` too.
+  WeeWX makes each record's value from the LOOP packets of its interval (records the console
+  sends carry none before protocol 9, below).  The driver tells WeeWX how: the last runtime
+  and charge of the interval, as WeeWX already does for the voltage, and for `upsOnBattery`
+  1 if the UPS was on battery at any time in it.  The last value is the last one known, so a
+  record in which apcupsd stopped answering part way through holds the value read before it
+  did, and a record in which no value was known holds none.  This assumes `loop_hilo` is on,
+  as it is unless weewx.conf turns it off.  An `[Accumulator]` entry in weewx.conf that
+  names one of the three replaces the driver's for that field whole, as such an entry
+  replaces WeeWX's own, so give it an `extractor` too.
 
   `consBatteryVoltage` has a column in WeeWX's database; the other three do not, and are
   stored only once you add their columns, with WeeWX stopped:
@@ -336,6 +336,35 @@ What `type = advantage` changes:
   a column for each.  A station that is not there has no field.  Everything else in the
   packets and records is as with protocol 7.  The driver asks for this from any console
   that says protocol 8 or later.
+- **The UPS, THSW and the battery flags in the archive records, from a console that speaks
+  protocol 9.**  WeeWX has six fields from LOOP packets alone, since no Davis archive
+  record has them: the UPS's four (`consBatteryVoltage`, `upsRuntime`, `upsCharge` and
+  `upsOnBattery`), `THSW`, and `txBatteryStatus`, the transmitters' low-battery flags.  A
+  record fetched after WeeWX was stopped, or cut off from the console, had none of them.
+  A protocol 9 console sends all six in each record, made as WeeWX would have made them
+  from the LOOP packets of the interval: the last voltage, runtime, charge and flags,
+  `upsOnBattery` 1 if the UPS was on battery at any time, and the mean `THSW`.  Each is in
+  the unit its LOOP packet has.
+
+  A field the console had no value for in the interval (the UPS was not answering, there
+  was no THSW, or the record was made before the console could keep it) is left out of the
+  record, and WeeWX fills it from the LOOP packets it received, as it did before.  A value
+  the console does send is the record's, in place of the one WeeWX would have made, so an
+  `[Accumulator]` entry for one of the six then decides only a field the console left out.
+  A UPS block the console's rules do not allow is not used, and neither are battery flags
+  that are not a byte of them; each is logged for the record:
+
+  ```
+  ERROR user.vantagenext: ADVDMP: the record stamped 1794744000 has a UPS block the console's rules do not allow (5460, 1920, 1000 and 2).  It is not used.
+  ERROR user.vantagenext: ADVDMP: the record stamped 1794744000 has transmitter battery flags the console's rules do not allow (256).  They are not used.
+  ```
+
+  While a second console is read its UPS's four are left out of its records, as they are of
+  its LOOP packets ([A second console](#a-second-console)).  The columns are as for protocol
+  7: `consBatteryVoltage` and `txBatteryStatus` have theirs in WeeWX's database, and `THSW`
+  and the three `ups` fields are stored once you add theirs (for THSW, `weectl database
+  add-column THSW --type=REAL`).  The LOOP packets are as with protocol 7.  The driver asks
+  for this from any console that says protocol 9 or later.
 
 The startup lines differ accordingly:
 
@@ -396,11 +425,12 @@ console for its last minute of packets.  When it has the whole minute, the drive
 first again.  So it is back one to two minutes after the first console is.
 
 **What is left out.**  The second console's inside temperature and humidity are another
-room's, and the battery voltage and the UPS values it sends are those of the UPS it runs from.
-While it is read, `inTemp`, `inHumidity`, `insideAlarm`, `consBatteryVoltage`, `upsRuntime`,
-`upsCharge` and `upsOnBattery` are not in the LOOP packets, and the first two not in the
-archive records.  WeeWX fills the record of an interval the two consoles share from the first
-one's packets.  Set `second_inside = true` to use the second console's values instead.
+room's, and the battery voltage and the UPS values it sends are those of the UPS it runs
+from.  While it is read, `inTemp`, `inHumidity`, `insideAlarm`, `consBatteryVoltage`,
+`upsRuntime`, `upsCharge` and `upsOnBattery` are not in the LOOP packets, nor in the archive
+records, which have the first two and, from a console that speaks protocol 9, the last four.
+WeeWX fills the record of an interval the two consoles share from the first one's packets.
+Set `second_inside = true` to use the second console's values instead.
 
 If your `[StdCalibrate]` section copies an inside reading to another name, as
 `extraTemp3 = inTemp` does, there is nothing to copy while the second console is read.  Copy it

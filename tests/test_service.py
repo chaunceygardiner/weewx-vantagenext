@@ -29,8 +29,8 @@ from common import (ACK, ADV_E, BASE_DT, WAKE, FakeClock, ScriptedAdvantage, Scr
                     archive_record_at, dmpaft_reads, make_block, make_combined_frame,
                     make_frame, make_frame_5, make_frame_7, make_loop1, make_loop2, make_record_2,
                     extras_block, make_record_3, make_record_4, make_record_5, make_record_8,
-                    make_stamped_record,
-                    means_block, setup_reads, waiting_frames)
+                    make_record_9, make_stamped_record,
+                    means_block, setup_reads, ups_loop_block, waiting_frames)
 
 import vantagenext
 from vantagenext import ShortReadIOError, VantageNext, VantageNextService
@@ -714,6 +714,53 @@ class TestAdvantage:
                                   'ORDER BY dateTime') == [
             (E - 600, 65.5, 70.1, None, -0.5, 45.1, 99.9),
             (E - 300, 65.5, None, None, None, None, None)]
+
+    def test_protocol_9_through_the_engine(self, monkeypatch, tmp_path):
+        # A console that says 9.  The record WeeWX was not running for has
+        # the six fields the console sent with it.  The record of the period
+        # WeeWX heard has each field the console sent, and each it sent as a
+        # dash filled in by WeeWX from the period's packets, as with
+        # protocol 7: a dash is no key in the record, never a None.
+        E = self.E
+        now = E - 10.0
+
+        def rec(t, *blocks):
+            return make_record_9(make_record_8(
+                archive_record_at(datetime.datetime.fromtimestamp(t), outTemp=700,
+                                  wind_samples=114),
+                make_block(vantagenext.record_block), 300, 300, 300,
+                {2: (1, 114, 114, 0)}, means_block(), extras_block(), t),
+                ups_loop_block(*blocks))
+        frames = [make_frame_7(make_loop1(outTemp=700, txBatteryStatus=2), make_loop2(outTemp=700),
+                               make_block(vantagenext.loop_block, THSW=300), 0x7fff, 0x7fff,
+                               (1341, 530, 812, 1 if stamp == E - 6 else 0), stamp)
+                  for stamp in range(E - 8, E + 17, 2)]
+        engine, port, clock, db_file = self.make_engine(
+            monkeypatch, tmp_path, now,
+            advdmp_reads([rec(E - 300, (5460, 1920, 1000, 1), -123, 4)])        # the catch-up
+            + [WAKE] + advtime_reads(now)
+            + [WAKE, ACK] + frames
+            + advdmp_reads([rec(E, (0x7fff, 2000, 0x7fff, 0x7fff), 250, 0x7fff)])
+            + [WAKE, ACK, EndTest()],
+            console_protocol=9)
+        names = ('dateTime', 'consBatteryVoltage', 'upsRuntime', 'upsCharge', 'upsOnBattery',
+                 'THSW', 'txBatteryStatus')
+        records = []
+        engine.bind(weewx.NEW_ARCHIVE_RECORD, lambda event: records.append(
+            tuple(event.record.get(k) for k in names)))
+        with pytest.raises(EndTest):
+            engine.run()
+        monkeypatch.undo()
+        assert self.requests(port) == [b'ADVDMP 0 512 508\n', b'ADVTIME\n', b'ADVLOOP 100 200\n',
+                                       b'ADVDMP %d 512 508\n' % (E - 300),
+                                       b'ADVLOOP 100 200 %d\n' % (E + 16)]
+        assert records == [
+            (E - 300, 54.6, 11520, 100.0, 1, pytest.approx(-12.3), 4),
+            # The runtime and THSW are the record's; the rest are the packets'.
+            (E, 13.41, 12000, pytest.approx(81.2), 1, 25.0, 2)]
+        assert self.rows(db_file, 'SELECT dateTime, consBatteryVoltage, txBatteryStatus '
+                                  'FROM archive ORDER BY dateTime') == [
+            (E - 300, 54.6, 4.0), (E, 13.41, 2.0)]
 
     def test_one_interval_end_to_end(self, monkeypatch, tmp_path):
         # The frame stamped E is in the period ending E; the frame stamped

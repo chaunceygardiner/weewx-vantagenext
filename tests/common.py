@@ -300,6 +300,21 @@ def make_record_8(record, block, listened, interval_secs, iss_secs, stations, me
                           epoch)[:146] + extras + struct.pack('<I', epoch))
 
 
+def ups_loop_block(ups=(0x7fff,) * 4, thsw=0x7fff, flags=0x7fff):
+    """A protocol 9 record's UPS block (as make_frame_7's) and LOOP block
+    (THSW in tenths of a degree F, the transmitters' battery flags), each 2
+    bytes, signed, low byte first; one not given is the dash."""
+    assert len(ups) == 4
+    return struct.pack('<6h', *ups, thsw, flags)
+
+
+def make_record_9(record_8, blocks):
+    """A protocol 9 archive record: a protocol 8 record's first 164 bytes,
+    the UPS block and the LOOP block's 12 (ups_loop_block), the epoch."""
+    assert len(record_8) == 168 and len(blocks) == 12
+    return record_8[:164] + blocks + record_8[164:]
+
+
 def advdmp_reply(records, more):
     """What follows ADVDMP's ACK: the count (2 bytes, low byte first), the
     more flag, the stamped records, and the CRC of all of it.  Split as the
@@ -390,6 +405,7 @@ class ScriptedAdvantage(ScriptedWrapper):
     wants_protocol_5 = vantagenext.AdvantageWrapper.wants_protocol_5
     wants_protocol_7 = vantagenext.AdvantageWrapper.wants_protocol_7
     wants_protocol_8 = vantagenext.AdvantageWrapper.wants_protocol_8
+    wants_protocol_9 = vantagenext.AdvantageWrapper.wants_protocol_9
     loop_fields_logged = False
     loop_ups_logged = False
     frame_size = vantagenext.AdvantageWrapper.frame_size
