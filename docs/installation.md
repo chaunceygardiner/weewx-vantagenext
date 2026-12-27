@@ -233,8 +233,9 @@ What `type = advantage` changes:
   ISS, so `iss_id` plays no part in the figure.  A record in whose interval the console's
   list of stations was changed has its figure from the packets since the change.  Only a
   record in which no packet of the ISS was due has none: the console had not yet found the
-  ISS, after its receiver started or after its list of stations was changed.  A console set
-  up with no ISS is the other case: none of its records has one.
+  ISS, after its receiver started or after its list of stations was changed.  On a console
+  set up with no ISS but with a wind station (an anemometer on a transmitter of its own), the
+  figure is the wind station's, in the same way.  With neither, none of its records has one.
 
   Each record also carries the same figure for every station, by transmitter ID:
   `rxCheckPercentId1` to `rxCheckPercentId8`.  The ISS has one too, so with the ISS on ID 2

@@ -3519,8 +3519,8 @@ class TestProtocol4Records:
     ])
     def test_a_record_that_names_no_iss_has_its_stations_figures(self, times, samples, caplog):
         # A console set up with no ISS, as a Davis console can be, which
-        # then has another station on ID 1: a temperature and humidity
-        # station there and a wind station on ID 4, whatever iss_id says.
+        # then has another station on ID 1: a humidity station there and a
+        # temperature and humidity station on ID 4, whatever iss_id says.
         stations = {1: (3, 105, 112, 2), 4: (4, 30, 40, 0)}
         for attrs in (dict(iss_id=2), dict(iss_id=1), dict(iss_id=4)):
             with caplog.at_level(logging.INFO):
@@ -3529,6 +3529,32 @@ class TestProtocol4Records:
             assert {k: v for k, v in record.items() if k.startswith('rxCheckPercent')} == {
                 'rxCheckPercentId1': 93.75, 'rxCheckPercentId4': 75.0}
             assert record['dateTime'] == self.E and record['interval'] == 5
+        assert lines(caplog) == []
+
+    @pytest.mark.parametrize('stations, figure', [
+        # The wind station alone, on ID 1.
+        ({1: (5, 105, 112, 2)}, 93.75),
+        # On another ID, with other stations below and above it.
+        ({1: (4, 30, 40, 0), 4: (5, 105, 112, 2), 6: (2, 1, 2, 0)}, 93.75),
+        # Heard not at all; and not yet found, so nothing due, where the
+        # other station's figure does not take its place.
+        ({1: (5, 0, 112, 0), 2: (4, 30, 40, 0)}, 0.0),
+        ({1: (4, 30, 40, 0), 4: (5, 0, 0, 0)}, None),
+        # Beside an ISS, on an ID below it or above, it is one more station,
+        # when no packet of the ISS was due too.
+        ({1: (5, 105, 112, 2), 2: (1, 57, 114, 0)}, 50.0),
+        ({2: (1, 57, 114, 0), 4: (5, 105, 112, 2)}, 50.0),
+        ({1: (5, 105, 112, 2), 2: (1, 0, 0, 0)}, None),
+    ])
+    def test_with_no_iss_the_wind_stations_figure_is_the_records(self, stations, figure, caplog):
+        with caplog.at_level(logging.INFO):
+            (record,) = self.download([record_4(self.E, stations, wind_samples=80)])
+        assert record.get('rxCheckPercent') == figure
+        assert ('rxCheckPercent' in record) == (figure is not None)
+        # Every station has its own figure still, the wind station's too.
+        assert {k: v for k, v in record.items() if k.startswith('rxCheckPercentId')} == {
+            'rxCheckPercentId%d' % station_id: 100.0 * heard / due
+            for station_id, (kind, heard, due, busy) in stations.items() if due}
         assert lines(caplog) == []
 
     def test_a_station_on_id_1_alone_and_no_iss_is_allowed(self, caplog):

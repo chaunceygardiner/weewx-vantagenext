@@ -687,7 +687,8 @@ class EthernetWrapper(BaseWrapper):
 # reception block's 56, then the epoch at 138.  The block is eight slots of 7
 # bytes, for the transmitter IDs 1 to 8 in order: what the station is (1
 # byte: 0, the console's list did not name this ID when the interval closed;
-# 1, the ISS; any other number, another station), then its packets heard,
+# 1, the ISS; 5, a wind station, which is an anemometer on a transmitter of
+# its own; any other number, another station), then its packets heard,
 # its packets due (sent, and could have been heard), and of those due the
 # ones not listened for (the receiver's radio was taking another station's
 # packet), each 2 bytes, signed, low byte first, and each a dash (0x7FFF)
@@ -696,10 +697,14 @@ class EthernetWrapper(BaseWrapper):
 #
 #   rxCheckPercent      100 x heard / due of the slot whose type is 1: the
 #                       ISS as the record has it, whatever iss_id is now.
-#                       No figure when none was due (the ISS not yet found,
-#                       after the receiver started or after the list of
-#                       stations changed), nor when no slot's type is 1 (a
-#                       console set up with no ISS).  No figure is made of
+#                       When no slot's type is 1 (a console set up with no
+#                       ISS), of the slot whose type is 5: the wind station,
+#                       which such a console's own RXCHECK counts too.
+#                       Beside an ISS the wind station is one more station.
+#                       No figure when none was due (the station not yet
+#                       found, after the receiver started or after the list
+#                       of stations changed), nor when there is neither an
+#                       ISS nor a wind station.  No figure is made of
 #                       the wind samples or of the ISS's listening time: the
 #                       record of an interval in which the list of stations
 #                       changed has counts since the change, and its figure
@@ -717,12 +722,13 @@ class EthernetWrapper(BaseWrapper):
 #
 # The console holds, for a slot with a station, 0 <= heard <= due <= 32,766
 # and 0 <= not listened for <= due - heard, and names one ISS or, set up
-# with none (as a Davis console can be, its outside values then dashes),
-# none: never two, and none only with another station on ID 1 (a Davis
-# console with no ISS and ID 1 free makes ID 1 its ISS, so a list with no
-# ISS always has a station there, and no list is empty).  The other
-# stations of a record that names none have their figures as in any
-# record.  A
+# with none (as a Davis console can be, its outside values then dashes, but
+# for the wind when it has a wind station), none: never two, and none only
+# with another station on ID 1 (a Davis console with no ISS and ID 1 free
+# makes ID 1 its ISS, so a list with no ISS always has a station there, and
+# no list is empty).  It lists one wind station at most, with an ISS or
+# without.  The other stations of a record that names none have their
+# figures as in any record.  A
 # block outside those, or a type 0 whose counts are not all dashes, is a
 # fault in the console: it is not used, the record is read as protocol 3's,
 # and a line says so (_reception_block).  The two blocks are checked each on
@@ -7620,13 +7626,16 @@ class AdvantageProtocol:
     def _apply_reception(archive_record, stations):
         """Put each station's reception in a record, from the console's own
         counts, in place of the figure worked out from the wind samples
-        (which is not there for every record): see "An advantage console"."""
+        (which is not there for every record).  rxCheckPercent is the ISS's,
+        or with no ISS the wind station's: see "An advantage console"."""
         archive_record.pop('rxCheckPercent', None)
+        kinds = [kind for _, kind, _, _ in stations]
+        counted = 1 if 1 in kinds else 5
         for station_id, kind, heard, due in stations:
             if due:
                 figure = 100.0 * heard / due
                 archive_record['rxCheckPercentId%d' % station_id] = figure
-                if kind == 1:
+                if kind == counted:
                     archive_record['rxCheckPercent'] = figure
 
     def log_download_try(self, count, e):
