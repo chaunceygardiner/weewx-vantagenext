@@ -366,42 +366,6 @@ What `type = advantage` changes:
   and the three `ups` fields are stored once you add theirs (for THSW, `weectl database
   add-column THSW --type=REAL`).  The LOOP packets are as with protocol 7.  The driver asks
   for this from any console that says protocol 9 or later.
-- **The rain of the week and of the calendar year, from a console that speaks protocol
-  10.**  A Davis console keeps the rain of the day, the month and one year, which begins in
-  the month its owner sets.  A protocol 10 console keeps two totals more, and every LOOP
-  packet carries them: `weekRain`, the rain since the week began, and `calendarYearRain`,
-  the rain since January 1.  The week begins on Sunday unless the console's owner sets
-  another day.  Where the rain year begins in January, `calendarYearRain` and `yearRain`
-  are counts of the same rain.
-
-  Each is None until the console knows it: until its week or its year next begins, or its
-  owner sets the total.  `rain` is worked out from `dayRain`, as from any console, and
-  neither total has a part in it.
-
-  The records the console sends have neither, since a total belongs to a moment and not to
-  an interval.  WeeWX fills a record in from the LOOP packets it received, with the last
-  total known in the interval, as it does for `dayRain`; a record fetched after an outage
-  has none.  WeeWX's database has no column for either, and a report that `weewxd` runs
-  needs none to show them: it has the record just made (`$current.weekRain`).  A report run
-  with `weectl report run` reads the database, so it shows them only once you add their
-  columns, with WeeWX stopped:
-
-  ```
-  weectl database add-column weekRain --type=REAL
-  weectl database add-column calendarYearRain --type=REAL
-  ```
-
-  It does not load the driver either, so tell it their unit, that of any rain total, in
-  `user/extensions.py`:
-
-  ```python
-  import weewx.units
-  weewx.units.obs_group_dict['weekRain'] = 'group_rain'
-  weewx.units.obs_group_dict['calendarYearRain'] = 'group_rain'
-  ```
-
-  Everything else in the packets and records is as with protocol 9.  The driver asks for
-  this from any console that says protocol 10 or later.
 
 The startup lines differ accordingly:
 
@@ -490,8 +454,7 @@ for up to twelve hours, and the log says so.
 - the transmitters listened to, the calibration offsets, the barometer correction, the wind
   cup, the latitude, longitude and elevation, the time zone, whether records hold average or
   final temperatures, and the start of the rain year;
-- the totals of the month and the year, rain and ET, and the rain of the week and of the
-  calendar year with the day the week begins on, if a page of yours shows those the LOOP
+- the totals of the month and the year, rain and ET, if a page of yours shows those the LOOP
   packets carry.  Each console counts them from the day it was set up.
 
 Name each console as the other's peer too, so that each fills what the other missed while it

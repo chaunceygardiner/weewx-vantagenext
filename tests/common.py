@@ -230,15 +230,6 @@ def make_frame_7(loop1, loop2, block, radiation, uv, ups, epoch):
                     + struct.pack('<hhhh', *ups) + struct.pack('<I', epoch))
 
 
-def make_frame_10(frame_7, week, calendar_year):
-    """A protocol 10 LOOP frame: a protocol 7 frame's first 262 bytes, the
-    rain block (the week's rain and the calendar year's in clicks, each 4
-    bytes, signed, low byte first; 0x7fffffff is the dash), the epoch, and the
-    CRC of all of it."""
-    assert len(frame_7) == 268
-    return with_crc(frame_7[:262] + struct.pack('<ii', week, calendar_year) + frame_7[262:266])
-
-
 def make_record_2(record, block, epoch):
     """A protocol 2 archive record: the rev B record, the 24-byte block, the
     epoch."""
@@ -415,10 +406,8 @@ class ScriptedAdvantage(ScriptedWrapper):
     wants_protocol_7 = vantagenext.AdvantageWrapper.wants_protocol_7
     wants_protocol_8 = vantagenext.AdvantageWrapper.wants_protocol_8
     wants_protocol_9 = vantagenext.AdvantageWrapper.wants_protocol_9
-    wants_protocol_10 = vantagenext.AdvantageWrapper.wants_protocol_10
     loop_fields_logged = False
     loop_ups_logged = False
-    loop_rain_logged = False
     frame_size = vantagenext.AdvantageWrapper.frame_size
     loop_mask = vantagenext.AdvantageWrapper.loop_mask
     received = vantagenext.AdvantageWrapper.received
