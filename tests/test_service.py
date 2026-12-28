@@ -27,9 +27,9 @@ import pytest
 from common import (ACK, ADV_E, BASE_DT, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrapper,
                     SteeredConsole, advdmp_reads, advtime_reads, archive_page,
                     archive_record_at, dmpaft_reads, make_block, make_combined_frame,
-                    make_frame, make_frame_5, make_frame_7, make_loop1, make_loop2, make_record_2,
-                    extras_block, make_record_3, make_record_4, make_record_5, make_record_8,
-                    make_record_9, make_stamped_record,
+                    make_frame, make_frame_5, make_frame_7, make_frame_10, make_loop1, make_loop2,
+                    make_record_2, extras_block, make_record_3, make_record_4, make_record_5,
+                    make_record_8, make_record_9, make_stamped_record,
                     means_block, setup_reads, ups_loop_block, waiting_frames)
 
 import vantagenext
@@ -761,6 +761,50 @@ class TestAdvantage:
         assert self.rows(db_file, 'SELECT dateTime, consBatteryVoltage, txBatteryStatus '
                                   'FROM archive ORDER BY dateTime') == [
             (E - 300, 54.6, 4.0), (E, 13.41, 2.0)]
+
+    def test_protocol_10_through_the_engine(self, monkeypatch, tmp_path):
+        # A console that says 10: LOOP is asked for with 228 and the records
+        # as with protocol 9.  The record of the period WeeWX heard has the
+        # last weekRain and calendarYearRain known in it, from its packets;
+        # the record WeeWX was not running for has neither.  Its rain is the
+        # console's own, and the packets' is the day's.
+        E = self.E
+        now = E - 10.0
+        totals = {E - 8: (150, 1538), E - 6: (0, 1538), E - 4: (2, 1540),
+                  E: (0x7fffffff, 0x7fffffff)}
+
+        def rec(t):
+            return make_record_9(make_record_8(
+                archive_record_at(datetime.datetime.fromtimestamp(t), outTemp=700,
+                                  wind_samples=114),
+                make_block(vantagenext.record_block), 300, 300, 300,
+                {2: (1, 114, 114, 0)}, means_block(), extras_block(), t), ups_loop_block())
+        frames = [make_frame_10(
+            make_frame_7(make_loop1(outTemp=700, dayRain=5), make_loop2(outTemp=700, dayRain=5),
+                         make_block(vantagenext.loop_block), 0x7fff, 0x7fff, (0x7fff,) * 4, stamp),
+            *totals.get(stamp, (2, 1540))) for stamp in range(E - 8, E + 17, 2)]
+        engine, port, clock, db_file = self.make_engine(
+            monkeypatch, tmp_path, now,
+            advdmp_reads([rec(E - 300)])                                        # the catch-up
+            + [WAKE] + advtime_reads(now)
+            + [WAKE, ACK] + frames
+            + advdmp_reads([rec(E)])
+            + [WAKE, ACK, EndTest()],
+            console_protocol=10)
+        records, packets = [], []
+        engine.bind(weewx.NEW_ARCHIVE_RECORD, lambda event: records.append(
+            tuple(event.record.get(k) for k in ('dateTime', 'weekRain', 'calendarYearRain'))))
+        engine.bind(weewx.NEW_LOOP_PACKET, lambda event: packets.append(
+            tuple(event.packet[k] for k in ('weekRain', 'calendarYearRain', 'rain'))))
+        with pytest.raises(EndTest):
+            engine.run()
+        monkeypatch.undo()
+        assert self.requests(port) == [b'ADVDMP 0 512 508\n', b'ADVTIME\n', b'ADVLOOP 228 200\n',
+                                       b'ADVDMP %d 512 508\n' % (E - 300),
+                                       b'ADVLOOP 228 200 %d\n' % (E + 16)]
+        assert packets[:5] == [(1.5, 15.38, None), (0.0, 15.38, 0.0), (0.02, 15.4, 0.0),
+                               (0.02, 15.4, 0.0), (None, None, 0.0)]
+        assert records == [(E - 300, None, None), (E, 0.02, 15.4)]
 
     def test_one_interval_end_to_end(self, monkeypatch, tmp_path):
         # The frame stamped E is in the period ending E; the frame stamped

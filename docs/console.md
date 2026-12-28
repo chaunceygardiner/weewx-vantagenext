@@ -200,7 +200,7 @@ its own data and keeps its own clock:
   it is (its name, its version and its protocol number) and, in one line, the Davis
   console it answers the Davis commands as.  A console that says a later protocol than the
   driver's is spoken to in the driver's, and the row says both:
-  `10 (this driver speaks 9 to it)`.  In place of the clock report it shows the
+  `11 (this driver speaks 10 to it)`.  In place of the clock report it shows the
   console's time, whether the console reports its clock synchronized, and the difference
   from this computer's clock
   ([An advantage console](clock.md#an-advantage-console)); `CONSOLE SETTINGS` has no

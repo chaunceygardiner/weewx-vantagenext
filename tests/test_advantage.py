@@ -34,7 +34,7 @@ from common import (ACK, ADV_E, WAKE, FakeClock, ScriptedAdvantage, ScriptedWrap
                     command_reads,
                     archive_record_at,
                     bare_station, make_block, make_combined_frame, make_frame, make_frame_5,
-                    make_frame_7,
+                    make_frame_7, make_frame_10,
                     make_loop1, make_loop2, make_record_2, make_record_3, make_record_4,
                     extras_block, make_record_5, make_record_8, make_record_9,
                     make_stamped_record, means_block,
@@ -2413,14 +2413,14 @@ class TestWeectlDevice:
 
         def reopened():
             console.console_name, console.console_version = 'console1', '1.0'
-            console.console_protocol = 10
+            console.console_protocol = 11
             raise weewx.WeeWxIOError('no answer')
         station.getFirmwareDate = reopened
         out = io.StringIO()
         VantageNextConfigurator.show_info(station, dest=out)
         assert ('      Name:                         console1\n'
                 '      Version:                      1.0\n'
-                '      Protocol:                     10 (this driver speaks 9 to it)\n'
+                '      Protocol:                     11 (this driver speaks 10 to it)\n'
                 ) in out.getvalue()
 
     def test_the_highest_protocol_is_the_newest_the_connection_asks_in(self):
@@ -2436,7 +2436,7 @@ class TestWeectlDevice:
 
     @pytest.mark.parametrize('says, row', [
         (1, '1'), (5, '5'), (6, '6'), (7, '7'), (8, '8'), (9, '9'),
-        (10, '10 (this driver speaks 9 to it)')])
+        (10, '10'), (11, '11 (this driver speaks 10 to it)')])
     def test_info_says_which_protocol_is_spoken_to_a_console_that_says_a_later_one(
             self, says, row):
         console = _InfoConsole(self.T)
@@ -2450,6 +2450,7 @@ class TestWeectlDevice:
         assert console.wants_protocol_7() == (says >= 7)
         assert console.wants_protocol_8() == (says >= 8)
         assert console.wants_protocol_9() == (says >= 9)
+        assert console.wants_protocol_10() == (says >= 10)
 
     def test_a_difference_that_rounds_to_nothing_has_no_minus_sign(self):
         station = self.info_station(_InfoConsole(self.T - 0.004))
@@ -2894,28 +2895,31 @@ class TestTheConnectionsProtocol:
     """The port knows its connection's protocol number, through the real
     openPort and ADVID, and the requests and sizes follow it."""
 
-    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
     @pytest.mark.parametrize('last_stamp', [None, ADV_E])
     def test_the_loop_request_and_frame_follow_the_number(self, monkeypatch, protocol,
                                                           last_stamp):
         two, five, seven = protocol >= 2, protocol >= 5, protocol >= 7
-        sent = (combined_7(ADV_E + 2, loop2=dict(outTemp=702)) if seven
+        ten = protocol >= 10
+        sent = (make_frame_10(combined_7(ADV_E + 2, loop2=dict(outTemp=702)), 2, 3) if ten
+                else combined_7(ADV_E + 2, loop2=dict(outTemp=702)) if seven
                 else combined_5(ADV_E + 2, loop2=dict(outTemp=702)) if five
                 else combined(ADV_E + 2, loop2=dict(outTemp=702)) if two
                 else make_frame(make_loop2(outTemp=702), ADV_E + 2))
-        assert len(sent) == (268 if seven else 260 if five else 256 if two else 105)
+        assert len(sent) == (276 if ten else 268 if seven else 260 if five else 256 if two else 105)
         wrapper, made = wrapper_on(monkeypatch, [b'\n\r', ID2 % protocol, b'\n\r', ACK, sent])
         wrapper.openPort()
         assert wrapper.console_protocol == protocol and wrapper.wants_protocol_2() == two
         assert (wrapper.console_name, wrapper.console_version) == ('console1', '0.9')
         assert wrapper.wants_protocol_5() == five and wrapper.wants_protocol_7() == seven
+        assert wrapper.wants_protocol_10() == ten
         assert wrapper.frame_size() == len(sent)
         station = bare_station(port=wrapper, loop_request=3)
         station.protocol._last_stamp = last_stamp
         got = list(station.protocol.loop_batch(1))
         assert [(p['dateTime'], p['outTemp']) for p in got] == [(ADV_E + 2, pytest.approx(70.2))]
         assert made[0].sent[2:] == [b'\n', b'ADVLOOP %d 1%s\n' % (
-            100 if seven else 36 if five else 4 if two else 3,
+            228 if ten else 100 if seven else 36 if five else 4 if two else 3,
             b' %d' % ADV_E if last_stamp else b'')]
 
     @pytest.mark.parametrize('protocol', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
@@ -4648,12 +4652,208 @@ class TestTheUpsFieldsInWeewx:
         assert chain['upsOnBattery'] == {'extractor': 'max'}
         assert chain.maps[-1] == {'upsRuntime': {'extractor': 'last'},
                                   'upsCharge': {'extractor': 'last'},
-                                  'upsOnBattery': {'extractor': 'max'}}
+                                  'upsOnBattery': {'extractor': 'max'},
+                                  'weekRain': {'extractor': 'last'},
+                                  'calendarYearRain': {'extractor': 'last'}}
 
     def test_they_are_registered_when_the_driver_is_imported(self, accum_state):
         accum_state.initialize({})
         assert [accum_state.accum_dict.get(k) for k in UPS_KEYS[1:]] == [
             {'extractor': 'last'}, {'extractor': 'last'}, {'extractor': 'max'}]
+
+
+# ===============================================================================
+#         Protocol 10: the week's rain and the calendar year's in LOOP
+# ===============================================================================
+
+RAIN_KEYS = ('weekRain', 'calendarYearRain')
+LONG_DASH = 0x7fffffff
+
+
+class TestProtocol10Frames:
+    """A console that says 10 sends, in every LOOP frame, the rain of the
+    week and of the calendar year, after protocol 7's fields."""
+
+    E = ADV_E
+    LINE = ("LOOP: the frame stamped %d has a rain block the console's rules do not allow "
+            "(%d and %d).  It is not used.  This is said once for a connection.")
+
+    def frame(self, epoch, week=2, calendar_year=1538, ups=(5460, 2480, 1000, 0), **loop):
+        return make_frame_10(combined_7(epoch, ups, 598, 345, loop1=dict(loop), loop2=dict(loop)),
+                             week, calendar_year)
+
+    def batch(self, frames, console_protocol=10, **attrs):
+        station = station_on([WAKE, ACK] + frames, console_protocol=console_protocol, **attrs)
+        return station, list(station.protocol.loop_batch(len(frames)))
+
+    @staticmethod
+    def rain(packet):
+        return tuple(packet[k] for k in RAIN_KEYS)
+
+    def test_the_specifications_bytes(self):
+        built = self.frame(ADV_E, 2, 1538)
+        assert len(built) == 276 and crc16(built) == 0
+        assert built[262:270] == bytes.fromhex('0200000002060000')
+        assert built[270:274] == bytes.fromhex('C09EF96A')
+
+    @pytest.mark.parametrize('bucket, week, calendar_year, read', [
+        (0, 2, 1538, (0.02, 15.38)),
+        (0, 0, 0, (0.0, 0.0)),
+        # Past what a Davis rain field holds, and the Davis dash, a count here.
+        (0, 0xFFFF, 0x10000, (655.35, 655.36)),
+        (0, 0x7FFFFFFE, 0x7FFF, (21474836.46, 327.67)),
+        (0, LONG_DASH, 1538, (None, 15.38)),            # each unknown on its own
+        (0, 2, LONG_DASH, (0.02, None)),
+        (0, LONG_DASH, LONG_DASH, (None, None)),
+        (1, 10, 5000, (0.078740157, 39.3700785)),       # 2 mm and 1000 mm of 0.2 mm
+        (2, 10, 5000, (0.0393700787, 19.68503935)),     # 1 mm and 500 mm of 0.1 mm
+        (3, 2, 1538, (None, None)),                     # a code with no collector
+    ])
+    def test_the_totals_are_the_packets_in_inches(self, bucket, week, calendar_year, read, caplog):
+        with caplog.at_level(logging.INFO):
+            station, (packet,) = self.batch([self.frame(self.E + 2, week, calendar_year)],
+                                            rain_bucket_type=bucket)
+        assert packet['usUnits'] == weewx.US
+        assert self.rain(packet) == pytest.approx(read)
+        assert lines(caplog) == [] and not station.port.loop_rain_logged
+
+    def test_the_rest_of_the_frame_is_read_as_protocol_7s_and_rain_is_the_days(self):
+        E = self.E
+        station, got = self.batch([self.frame(E + 2, 10, 100, dayRain=10, outTemp=702),
+                                   self.frame(E + 4, 50, 900, dayRain=12, outTemp=703)])
+        assert [p['dateTime'] for p in got] == [E + 2, E + 4]
+        assert TestProtocol7Frames.ups(got[1]) == pytest.approx((54.6, 14880, 100.0, 0))
+        assert (got[1]['radiation'], got[1]['UV']) == pytest.approx((59.8, 3.45))
+        assert got[1]['outTemp'] == pytest.approx(70.3)
+        # From dayRain alone, whatever the two totals did.
+        assert got[1]['rain'] == pytest.approx(0.02)
+        assert station.protocol._last_stamp == E + 4
+
+    @pytest.mark.parametrize('week, calendar_year', [
+        (-1, 1538), (2, -1), (LONG_DASH, -5), (-0x80000000, LONG_DASH)])
+    def test_a_total_below_0_and_neither_is_used(self, week, calendar_year, caplog):
+        with caplog.at_level(logging.INFO):
+            station, (packet,) = self.batch([self.frame(self.E + 2, week, calendar_year,
+                                                        outTemp=702)])
+        assert self.rain(packet) == (None, None)
+        assert packet['outTemp'] == pytest.approx(70.2) and packet['upsRuntime'] == 14880
+        assert lines(caplog) == [self.LINE % (self.E + 2, week, calendar_year)]
+        assert caplog.records[-1].levelno == logging.ERROR
+
+    def test_the_line_is_said_once_for_a_connection_whatever_the_others_have_said(
+            self, monkeypatch, caplog, sleeps):
+        _Monotonic(monkeypatch)
+        E = self.E
+        bad_ups = (5460, 2480, 1000, 2)
+        wrapper, made = wrapper_on(
+            monkeypatch,
+            [b'\n\r', ID2 % 10, b'\n\r', ACK, self.frame(E + 2, ups=bad_ups), self.frame(E + 4, -1),
+             self.frame(E + 6, -1), b''],
+            [b'\n\r', ID2 % 10, b'\n\r', ACK, self.frame(E + 8, -1), self.frame(E + 10)])
+        wrapper.openPort()
+        station = bare_station(port=wrapper, loop_request=3)
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            loop = station.protocol.loop_batch(4)
+            got = [next(loop), next(loop), next(loop)]
+            with pytest.raises(weewx.WeeWxIOError):
+                next(loop)
+            assert not wrapper.loop_rain_logged         # gone with the connection
+            got += list(station.protocol.loop_batch(2))
+        assert [p['weekRain'] for p in got] == [0.02, None, None, None, 0.02]
+        assert [line for line in lines(caplog) if line.startswith('LOOP: the frame')] == [
+            TestProtocol7Frames.LINE % ((E + 2,) + bad_ups),
+            self.LINE % (E + 4, -1, 1538), self.LINE % (E + 8, -1, 1538)]
+        assert made[1].sent[-1] == b'ADVLOOP 228 2 %d\n' % (E + 6)
+
+    def test_a_console_that_says_9_is_read_as_before(self):
+        station, (packet,) = self.batch([combined_7(self.E + 2, (5460, 2480, 1000, 0))],
+                                        console_protocol=9)
+        assert station.port.writes[-1] == b'ADVLOOP 100 1\n'
+        assert packet['upsRuntime'] == 14880 and not any(k in packet for k in RAIN_KEYS)
+
+    def test_a_console_that_refuses_228_is_not_asked_for_an_older_form(self):
+        station = station_on([WAKE, NAK, WAKE, NAK], console_protocol=10)
+        for unused in range(2):
+            with pytest.raises(weewx.WeeWxIOError):
+                list(station.protocol.loop_batch(2))
+        assert [w for w in station.port.writes if w != b'\n'] == [b'ADVLOOP 228 2\n'] * 2
+
+    def test_the_wakeup_reads_past_waiting_frames_276_bytes_at_a_time(self, sleeps):
+        first, second = self.frame(ADV_E + 2), self.frame(ADV_E + 4)
+        wrapper = AdvantageWrapper('console1', 22222, 5.0, 1.2, 0.5)
+        wrapper.socket = _ScriptSocket([first[:2], first[2:], second[:2], second[2:], b'\n\r'])
+        wrapper.console_protocol = 10
+        wrapper.wakeup_console(1)
+        assert wrapper.socket.recvs == [] and wrapper._partial == b'' and not wrapper._awaiting
+
+
+# Three consecutive LOOP frames from a running console, asked for with 228
+# (2026-12-27 21:17 PST, protocol 10): from the first frame to the last CRC,
+# without the ACK.  Its own report of its rain at the time, in clicks: the day
+# 2, the week 2, the month 187, the rain year 680, the calendar year 1538.
+CAPTURED_10_LOOP = bytes.fromhex(
+    '4c4f4fec0060029c757f0241f601010154019c9affffffffffffffffffffffffff5c3e40ffffffffff000000'
+    '000053001acd0200bb00a8021c007600b410ffffffffffffff00000000000000000000000000000000000067'
+    '2400c1d2027a060a0dd5f44c4f4fec01ff7f9c757f0241f60101ff54010700060002003b01ff7fff7f3000ff'
+    '5cff310032003000000000000053001acd0200000000001c00020002dbff0000b57590759f75ff00ffffffff'
+    'ffffffffffffff7fff7fff7fff7fff7fff7f0a0d5bbf9c038c0290028102ff7fff7fff7fff7fff7f6d027e02'
+    'ff7fff7fff7fff7fff7fe101ed01f601e1011b980400a1970400349804000000000054158007e80300000200'
+    '000002060000e2f0316bc43f4c4f4fec0060029c757f0241f601000101009c9affffffffffffffffffffffff'
+    'ff5c3e40ffffffffff000000000053001acd0200bb00a8021c007600b410ffffffffffffff00000000000000'
+    '0000000000000000000000672400c1d2027a060a0daa824c4f4fec01ff7f9c757f0241f60100ff0100070006'
+    '0002003b01ff7fff7f3000ff5cff310032003000000000000053001acd0200000000001c00020002dbff0000'
+    'b57590759f75ff00ffffffffffffffffffffff7fff7fff7fff7fff7fff7f0a0d24c99c038c0290028102ff7f'
+    'ff7fff7fff7fff7f6d027e02ff7fff7fff7fff7fff7fe101ed01f601e1011b980400a1970400349804000000'
+    '000054158007e80300000200000002060000e4f0316be3a64c4f4fec0060029c757f0241f601000114009c9a'
+    'ffffffffffffffffffffffffff5c3e40ffffffffff000000000053001acd0200bb00a8021c007600b410ffff'
+    'ffffffffff000000000000000000000000000000000000672400c1d2027a060a0d363b4c4f4fec01ff7f9c75'
+    '7f0241f60100ff14000700060002003b01ff7fff7f3000ff5cff310032003000000000000053001acd020000'
+    '0000001c00020002dbff0000b57590759f75ff00ffffffffffffffffffffff7fff7fff7fff7fff7fff7f0a0d'
+    'b8709c038c0290028102ff7fff7fff7fff7fff7f6d027e02ff7fff7fff7fff7fff7fe101ed01f601e1011b98'
+    '0400a1970400349804000000000054158007e80300000200000002060000e6f0316b0ece')
+
+
+class TestProtocol10Captured:
+    """Frames captured from a running console are read as its own values."""
+
+    def test_frames_captured_from_a_console(self, caplog):
+        reply = CAPTURED_10_LOOP
+        assert len(reply) == 3 * 276
+        frames = [reply[276 * n:276 * (n + 1)] for n in range(3)]
+        assert all(crc16(f) == 0 for f in frames)
+        with caplog.at_level(logging.INFO):
+            station = station_on([WAKE, ACK] + frames, console_protocol=10)
+            ten = list(station.protocol.loop_batch(3))
+            # The same frames as protocol 7 sends them: without the block.
+            station = station_on([WAKE, ACK] + [with_crc(f[:262] + f[270:274]) for f in frames],
+                                 console_protocol=7)
+            seven = list(station.protocol.loop_batch(3))
+        assert lines(caplog) == []
+        names = ('dayRain', 'weekRain', 'monthRain', 'yearRain', 'calendarYearRain')
+        assert [tuple(p[k] for k in names) for p in ten] == [(0.02, 0.02, 1.87, 6.8, 15.38)] * 3
+        stamps = [p['dateTime'] for p in ten]
+        assert stamps == [stamps[0], stamps[0] + 2, stamps[0] + 4]
+        assert [{k: v for k, v in p.items() if k not in RAIN_KEYS} for p in ten] == seven
+
+
+class TestTheRainTotalsInWeewx:
+    """What the driver tells WeeWX about the two totals when it is imported."""
+
+    def test_their_unit_group_is_dayRains(self):
+        import weewx.units
+        assert {weewx.units.obs_group_dict[k] for k in RAIN_KEYS + ('dayRain',)} == {'group_rain'}
+
+    def test_a_record_holds_the_last_total_known(self, accum_state):
+        accum_state.initialize({})
+        accum = accum_state.Accum(weeutil.weeutil.TimeSpan(ADV_E - 300, ADV_E))
+        # The week turns inside the interval: neither the mean nor the high.
+        for t, week, year in ((ADV_E - 290, 1.5, 15.38), (ADV_E - 200, 0.0, 15.38),
+                              (ADV_E - 100, 0.02, 15.4), (ADV_E - 2, None, None)):
+            accum.addRecord(dict(weekRain=week, calendarYearRain=year, dateTime=t,
+                                 usUnits=weewx.US))
+        record = accum.getRecord()
+        assert [record[k] for k in RAIN_KEYS] == [0.02, 15.4]
 
 
 # ===============================================================================

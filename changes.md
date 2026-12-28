@@ -86,6 +86,17 @@
   it leaves out the reception statistics only when the console does not
   answer for them, or answers with something that is not its five figures:
   any other error there was hidden, and Ctrl-C ignored.
+- From an advantage console that speaks protocol 10 or later, every LOOP
+  packet carries two rain totals no Davis console keeps: `weekRain`, the
+  week's, from Sunday unless the console is set to another day, and
+  `calendarYearRain`, the rain since January 1, beside `yearRain`, whose year
+  begins in the month the console is set to.  Each is None until the console
+  knows it.  WeeWX makes a record's value from the LOOP packets, the last of
+  the interval, and stores it only if you add a column of that name; the
+  records the console sends have neither.  `rain` still comes from `dayRain`.
+  Totals the console's rules do not allow are not used, both are None, and it
+  is logged once for a connection (`LOOP: the frame stamped ... has a rain
+  block ...`).  A console that says 9 or less is read as before.
 - From an advantage console that speaks protocol 9 or later, each archive
   record carries the six fields WeeWX otherwise has from LOOP packets alone:
   the UPS's `consBatteryVoltage`, `upsRuntime`, `upsCharge` and `upsOnBattery`,
