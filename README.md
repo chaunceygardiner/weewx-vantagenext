@@ -81,22 +81,14 @@ problems below.
   → [Keeping the console clock](https://chaunceygardiner.github.io/weewx-vantagenext/clock.html)
 
 - **An advantage console, read in its own terms** (3.5).  An advantage console is a computer
-  that listens to the Davis transmitters itself and answers on the network as a console does;
-  the program it runs is still under development.
-  With `type = advantage` the driver takes every LOOP packet and archive record with the
-  console's own time on it: a reading is counted in the same archive period by WeeWX and by
-  the console, LOOP packets missed during a download or a lost connection are sent again
-  (those a restart of the console cost are logged instead), and there is no console clock
-  to steer.  From a console that speaks protocol 2, every LOOP
-  packet has both Davis packets' fields, and the values they round come finer; from one
-  that speaks protocol 3, each archive record's reception figure is of the time the console
-  listened; from one that speaks protocol 4, it is the console's own count of the packets
-  heard and due, and every station has one; from one that speaks protocol 5, solar
-  radiation and UV come finer, in LOOP packets and in records; from one that speaks
-  protocol 7, LOOP packets carry its UPS's battery voltage, runtime, charge and whether it
-  is on battery; from one that speaks protocol 8, archive records carry every extra
-  temperature and humidity station.  A second advantage console can be named, which WeeWX
-  reads while the first does not answer, so that live data does not stand still.
+  that listens to the Davis transmitters itself and answers on the network as a console does.
+  It is not generally available yet.  With `type = advantage` every packet has LOOP1 and
+  LOOP2 together, every two seconds, and a lot more; there is no going deaf at
+  midnight or when the clock is set, no LOOP packets are missed during a download, and there
+  is no console clock to steer.  Every reading carries the console's own time, values come
+  finer than a Davis console gives them, reception is counted for every station, and the
+  archive records have every extra station, THSW and the console's UPS.  A second advantage
+  console can be named, which WeeWX reads while the first does not answer.
   → [An advantage console](https://chaunceygardiner.github.io/weewx-vantagenext/installation.html#an-advantage-console)
 
 - **The Davis sonic anemometer.**  `weectl device --set-wind-cup=3` selects it; see the

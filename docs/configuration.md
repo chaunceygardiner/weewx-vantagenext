@@ -56,7 +56,7 @@ commented, and they go on working as they did.
 | `second_tcp_port` | `22222` | The second console's TCP port (3.5). |
 | `second_inside` | `False` | Whether to use the second console's own inside temperature and humidity, and its UPS's values, while it is read (3.5).  Left `False`, they are left out: it stands in another room. |
 | `tcp_send_delay` | `0.5` | Seconds to wait after each write to a WeatherLinkIP, to let it process the command.  For `type = ethernet` only: with `type = advantage` there is no wait, and a `tcp_send_delay` left in `weewx.conf` is not used, which the log says at startup. |
-| `loop_request` | `1` | The LOOP packets to ask for: `1` = LOOP1, `2` = LOOP2, `3` = both, alternating.  Any other value stops the driver at startup with an error that says so (3.5).  Not used for the LOOP packets of an advantage console that speaks protocol 2, whose every packet has both (see [An advantage console](installation.md#an-advantage-console)). |
+| `loop_request` | `1` | The LOOP packets to ask for: `1` = LOOP1, `2` = LOOP2, `3` = both, alternating.  Any other value stops the driver at startup with an error that says so (3.5).  Not used for the LOOP packets read with `type = advantage`, whose every packet has both (see [An advantage console](installation.md#an-advantage-console)). |
 | `iss_id` | read from the console | The transmitter id of the ISS.  See [below](#iss_id). |
 | `model_type` | `2` | `1` = Vantage Pro, `2` = Vantage Pro2.  Only the owner of an original Vantage Pro sets it: a Vue is detected, whatever this says. |
 | `timeout` | `5.0` | Seconds to wait for the console to answer before giving up on a read.  A value under 5 is raised to 5, and the log says so at startup (4.5 from 3.1, 5 since 3.5): the console sends nothing for about three seconds after its own midnight and on some nights pauses for up to four and a half seconds in the minutes after, and the old default of four gave up on that silence just as it ended; see [the recovery page](recovery.md#the-consoles-midnight). |
@@ -96,9 +96,8 @@ If `weewx.conf` on your station carries a live `iss_id = ...` line — every sta
 before 2.3 does, and so does one whose settings were copied from `[Vantage]` — that value
 wins and no detection happens.  Check that it names the right transmitter, or delete the
 line and let the driver work it out.  It matters for one thing: `rxCheckPercent`, the
-signal quality WeeWX records, is gauged against this transmitter.  (Not from an advantage
-console that speaks protocol 4: each of its records says which transmitter was the ISS, or
-with no ISS the wind station.)
+signal quality WeeWX records, is gauged against this transmitter.  (Not with
+`type = advantage`: that console counts its own reception.)
 
 Set it yourself when the wind comes from somewhere the table cannot tell the driver about —
 an anemometer transmitter kit on its own id, say.

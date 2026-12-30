@@ -607,7 +607,8 @@ class TestLinks:
         all_pages = pages()
         checked = 0
         for name, text in all_pages.items():
-            for target in re.findall(r'\]\(([^)\s]+)\)', text):
+            for target in re.findall(r'\]\(([^)\s]+)\)|<img src="([^"]+)"', text):
+                target = target[0] or target[1]
                 if target.startswith(('http://', 'https://')):
                     continue
                 path, unused_hash, anchor = target.partition('#')
@@ -720,12 +721,3 @@ class TestFurniture:
         for name, text in pages().items():
             if name != 'upgrading.md':
                 assert not re.search(r'\bnew in \d', text, re.I), name
-
-
-def test_the_console_pages_protocol_row_is_the_one_the_driver_prints():
-    # weectl device --info's row for a console that says a later protocol
-    # than the driver's highest: the manual's example is the row for the
-    # next number, so it follows the driver when a protocol is added.
-    highest = vantagenext.ADVANTAGE_PROTOCOL_HIGHEST
-    assert ('`%d (this driver speaks %d to it)`' % (highest + 1, highest)
-            in pages()['console.md'])

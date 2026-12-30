@@ -1,6 +1,6 @@
 # weewx-vantagenext change history
 
-## 3.5 UNRELEASED
+## 3.5 2026-12-29
 - ACTION REQUIRED if weewx.conf sets `loop_request` to anything but 1, 2 or
   3: the driver now stops at startup with an error that says so.  Set it to
   1, 2 or 3, or delete the line (the default is 1).
@@ -9,40 +9,39 @@
   now refused, with exit status 1.  Run it without `-y`, at a terminal.
 - A third connection type, `type = advantage`, for an advantage console: a
   computer that listens to the Davis transmitters itself and answers on the
-  network as a console does (the advantage-console program is still under
-  development).  With it the driver asks for LOOP packets, archive
-  records and the time by the console's own commands, in which the console
-  stamps everything with its own time.  The driver uses each stamp as it
-  arrives, so a LOOP packet is counted by WeeWX in the archive period the
-  console counted its readings in; with a Davis console a packet read just
-  after an interval ends can hold a gust the console put in the interval
-  before.  After an archive download, and after a connection that was lost and
-  opened again, the console sends the LOOP packets the driver missed, for up to
-  ten minutes back; packets the console does not send, those of a restart of
-  its receiver among them, are logged with their number (`LOOP: ... not
-  received`), but for what goes by while WeeWX restarts the driver.  A
-  connection the console closes (it closes them all
-  while its receiver restarts) is opened again by the driver's next command,
-  tried every five seconds, so a clock check or an archive download rides out
-  a restart of up to about a minute (a longer one is raised to WeeWX, as an
-  outage of any console is).  Archive records come with their own times, so the repeated
-  hour of a fall back is not ambiguous and no time change window is used.  The
-  console keeps its own clock and is the one source of time:
-  the driver steers and sets nothing, WeeWX's
-  `Clock error` line reports the difference at every clock check, and the
-  driver warns when the console says its clock is not synchronized and when
-  WeeWX asks for a set past `max_drift`.  The console is asked who it is every
-  time the connection is opened, so `type = advantage` pointed at a Davis
-  console or a WeatherLinkIP stops with a line that says so.  A console that
-  speaks a later advantage protocol than the driver is spoken to in the
-  driver's own, which it still serves; an earlier one is refused.  `weectl
-  device --set-time` sets nothing and says how the two clocks compare, `--info` says who
-  the console is (its name, its version and its protocol number) and shows
-  its own time, whether it reports its clock synchronized and the difference
-  from this computer's clock, and `--dump` takes every record with its own time.
-  `weectl station reconfigure` offers `advantage` among the connection types
-  and asks for the console's host.  `type = ethernet` works with an advantage console as before, as with any
-  Davis console.
+  network as a console does (not generally available yet).  Several
+  computers can read one console at the same time.  The console does not go
+  deaf at midnight, and its clock keeps network time and is never set.
+  It stamps every LOOP packet and archive record itself, so a reading is
+  counted by WeeWX in the archive period the console counted it in, and the
+  repeated hour of a fall back is not ambiguous.  LOOP packets that went by
+  during an archive download or a lost connection are sent again, for up to
+  ten minutes back; those the console cannot send are logged with their number
+  (`LOOP: ... not received`).
+  - LOOP1 and LOOP2 come together: every LOOP packet has all the fields of
+    both, every two seconds, and the values below that no Davis console sends.
+  - Humidities, extra temperatures, dew point, heat index, wind chill, THSW and
+    solar radiation come in tenths, UV in hundredths, and the barometer,
+    station pressure and altimeter in ten-thousandths of an inch.
+    Archive records have the finer humidities, extra temperatures, THSW,
+    radiation, UV and barometer too, with the average wind in tenths and the
+    wind directions in whole degrees.
+  - `rxCheckPercent` is the console's own count of packets heard and due, and
+    every station has one, `rxCheckPercentId1` to `rxCheckPercentId8`.
+  - `consBatteryVoltage`, `upsRuntime`, `upsCharge` and `upsOnBattery` are those
+    of the UPS the console runs from, if it has one that apcupsd supports.
+  - Archive records carry every extra temperature and humidity station, THSW,
+    the UPS's values and `txBatteryStatus`, and the console never overwrites one.
+  - Some of these have no column in WeeWX's database.  Adding one is optional;
+    the manual says how.
+  - A console that closes the connection, as it does while it restarts, is
+    tried every five seconds.  `type = advantage` pointed at a Davis console or
+    a WeatherLinkIP stops with a line that says so.
+  - `weectl device --set-time` sets nothing and says how the two clocks compare,
+    `--info` says who the console is and shows its time, and `--dump` takes
+    every record with its own time.  `weectl station reconfigure` offers
+    `advantage` among the connection types.
+  - `type = ethernet` works with an advantage console as with any Davis console.
 - With `type = advantage` a second advantage console can be named
   (`second_host`, and `second_tcp_port` if it is not 22222; a new install's
   weewx.conf has the three options for it commented out).  WeeWX reads it
@@ -86,69 +85,6 @@
   it leaves out the reception statistics only when the console does not
   answer for them, or answers with something that is not its five figures:
   any other error there was hidden, and Ctrl-C ignored.
-- From an advantage console that speaks protocol 9 or later, each archive
-  record carries the six fields WeeWX otherwise has from LOOP packets alone:
-  the UPS's `consBatteryVoltage`, `upsRuntime`, `upsCharge` and `upsOnBattery`,
-  `THSW`, and the transmitters' battery flags, `txBatteryStatus`, each in a
-  LOOP packet's units.  Until now a record fetched after WeeWX was stopped or
-  cut off had none of them.  A field the console had no value for is left out
-  of the record, so WeeWX fills it from the LOOP packets it received, as
-  before.  A UPS block or battery flags the console's rules do not allow are
-  not used, and logged for the record (`ADVDMP: the record stamped ... has a
-  UPS block ...`, `... has transmitter battery flags ...`).  A console that
-  says 8 or less is read as before.
-- From an advantage console that speaks protocol 8 or later, each archive
-  record carries every extra temperature and humidity station: `extraTemp4` to
-  `extraTemp7` and `extraHumid3` to `extraHumid7`, in tenths, beside the three
-  and two a Davis record has room for.  Until now WeeWX had those only from
-  the LOOP packets it received, so a record fetched after an outage had none
-  of them.  A console that says 7 or less is read as before.
-- From an advantage console that speaks protocol 7 or later, every LOOP
-  packet carries what the UPS the console runs from says: `consBatteryVoltage`
-  is the UPS battery's voltage, and three new fields give the runtime left in
-  seconds (`upsRuntime`), the charge in percent (`upsCharge`) and whether the
-  UPS is on battery (`upsOnBattery`, 1 or 0).  A value the console does not
-  know is None, the voltage included, where a console's LOOP packet says 0
-  volts.  The driver tells WeeWX how to make a record's value of each new
-  field: the last runtime and charge of the interval, and 1 if the UPS was on
-  battery at any time in it; an `[Accumulator]` entry naming the field in
-  weewx.conf replaces the driver's.  WeeWX stores the three only once you add
-  their columns (`weectl database add-column upsRuntime --type=REAL`, and the
-  same for `upsCharge` and `upsOnBattery`).  A UPS block the console's rules
-  do not allow is not used, its four fields are None, and it is logged once
-  for a connection (`LOOP: the frame stamped ... has a UPS block ...`).  A
-  console that says 6 or less is read as before.
-- From an advantage console that speaks protocol 5 or later, solar radiation
-  and UV come finer than a Davis console gives them: radiation in tenths of a
-  W/m² and UV in hundredths of an index, in every LOOP packet (`radiation`,
-  `UV`) and in every archive record (`radiation`, `UV`, `highRadiation`,
-  `highUV`).  A record's value is the mean of the interval's readings, each
-  converted once, where a Davis console rounds every reading to a whole W/m²
-  and then rounds their mean again; so weak light that a Davis console shows
-  as 0 reads 1.8 or 3.5 W/m².  Where the console has no finer value for a
-  sensor the Davis value is kept.  Values the console's rules do not allow are not used and are
-  logged (`ADVDMP: the record stamped ... has a means block ...`, and once
-  for a connection `LOOP: the frame stamped ... has a radiation and a UV
-  ...`).  A console that says 4 or less is read as before.
-- From an advantage console that speaks protocol 4 or later, each archive
-  record's `rxCheckPercent` is the console's own count: the ISS's packets heard
-  over its packets due, both sent with the record, where otherwise it is an
-  estimate from the transmitter's nominal period.  A record heard in full reads
-  100, a record of a few seconds is not coarse, a record in whose interval the
-  console's list of stations was changed has its figure from the packets since
-  the change, and `iss_id` plays no part: the record says which transmitter was
-  the ISS.  Only a record in which no packet of the ISS was due has none (the
-  console had not yet found the ISS, after its receiver started or after its
-  list of stations was changed).  From a console set up with no ISS the figure
-  is the wind station's (an anemometer on a transmitter of its own), and with no
-  wind station either there is none, only the figures of the stations it does
-  have.  Each record also carries the same figure for every station the console
-  listens to, the ISS among them, as
-  `rxCheckPercentId1` to `rxCheckPercentId8` by transmitter ID.  WeeWX's
-  database has no column for those: the manual says how to add one.  A record
-  whose counts cannot be is read as a protocol 3 record and logged (`ADVDMP:
-  the record stamped ... has a reception block ...`).  A console that says 3, 2
-  or 1 is read as before.
 - `weectl device --set-transmitter-type` asks before a change that leaves the
   console with no ISS it is set to listen to: a warning above its usual
   question, and with `-y` a refusal.  A Vantage Pro2 console left with no ISS
@@ -172,37 +108,6 @@
   `Unknown bucket type` warning, which would have come several
   times with every packet, is gone.  A Davis console's keys cannot set such a
   code.
-- From an advantage console that speaks protocol 3 or later, each archive
-  record's `rxCheckPercent` is worked out against the packets due in the time
-  the console listened for the ISS, which the console now sends with the
-  record.  Before, the first record after the console's receiver restarted,
-  which covers only the time since the restart, read low however well the
-  transmitter was heard (85 seconds with every packet heard read 28.9 %).  The
-  figure is now reception while the console was listening; the time it was down
-  shows as LOOP packets not received and as records the console did not make.
-  A record in which less than one packet was due has no `rxCheckPercent`, and
-  neither has one in whose interval the ISS's transmitter ID was changed; one
-  that covers only a few seconds has a coarse figure, which can read under 100
-  with nothing missed.
-  Each record's `interval` is the record's own, sent by the console, where it
-  was the station's archive interval: a record made before the archive
-  interval was changed keeps its length.  A record whose listening times
-  cannot be is read as a protocol 2 record and logged (`ADVDMP: the record
-  stamped ... has listening times ...`).  A console that says 2 or 1 is read
-  as before.
-- From an advantage console that speaks protocol 2 or later, every LOOP packet
-  has all the fields of both Davis packets, LOOP1 and LOOP2, every two
-  seconds, and the values the Davis packets round come finer: humidities,
-  extra temperatures, dew point, heat index, wind chill and THSW in tenths,
-  and the barometer, station pressure and altimeter in ten-thousandths of an
-  inch.  Each archive record has its humidities, extra temperatures and
-  average wind in tenths, its barometer in ten-thousandths and its wind
-  directions in whole degrees.  `loop_request` is not used with such a
-  console (a line says so when the connection is opened, if weewx.conf sets
-  it).  Every packet now carries the console's dew point, heat index, wind
-  chill, THSW, station pressure and altimeter, which WeeWX takes in place of
-  its own unless `[StdWXCalculate]` says `software`; the heat index is then
-  the console's formula.  A console that says protocol 1 is read as before.
 - A console with no ISS set up sends LOOP2 wind values that are not
   readings: 0x7FFF for the two- and ten-minute wind averages, 0x00FF for the
   ten-minute gust and 0xFFFF for its direction.  These were reported as

@@ -48,10 +48,8 @@ That is what makes a truncated read at any *other* time worth a look.
 
 Truncated reads are the visible side of something the archive records more precisely.
 Every archive record carries `rxCheckPercent`: how many of the ISS's packets the console
-received in that interval, against the number it should have.  (From an advantage console
-that speaks protocol 3 it is against the number due while the console listened, and a few
-records have none; from one that speaks protocol 4 it is the console's own count of both:
-see [An advantage console](installation.md#an-advantage-console).)  A
+received in that interval, against the number it should have.  (An advantage console
+counts both itself: see [An advantage console](installation.md#an-advantage-console).)  A
 sound link runs at 98 to 100 percent, record after record, so a single low record is easy to spot — and on
 these consoles it means one of two things: a **clock set** — the `max_drift` backstop's, or on
 a console the driver keeps by setting — which costs the console about a minute of its
@@ -280,14 +278,15 @@ packets that went by during an archive download, or while a lost connection was 
 opened again, arrive when LOOP data resumes, each under its own time, and WeeWX puts each
 in the archive period it belongs to.
 
-What is not sent again is logged.  An outage longer than ten minutes loses what is older
-than that.  A restart of the console's receiver empties the packets it kept, and the console
-makes none while its receiver is down, across a forward step of its clock, or in a long
-stall of its program.  The console stamps a packet for every even second, so the driver
-knows: a packet stamped four seconds or more after the last one received is logged with the
-number of packets the console did not send between them (`LOOP: ... not received`).  One
-case is not counted: when WeeWX restarts the driver, the new one asks for no packets from
-before it started and has no last packet to measure from.
+What is not sent again is logged.  An outage longer than ten minutes loses what is older than
+that.  A restart of the console's receiver empties the packets it kept, and the console makes
+none while its receiver is down, across a forward step of its clock, or in a long stall of its
+program.  (After a backward step it makes none until its clock passes the time of the last
+packet, so live data pauses for as long as the step.)  The console stamps a packet for every
+even second, so the driver knows: a packet stamped four seconds or more after the last one
+received is logged with the number of packets the console did not send between them (`LOOP:
+... not received`).  One case is not counted: when WeeWX restarts the driver, the new one asks
+for no packets from before it started and has no last packet to measure from.
 
 One limit.  WeeWX adds a period's LOOP highs and lows to its archive record when the record
 is stored.  After an outage that ran past more than one archive interval, the driver
@@ -310,7 +309,7 @@ once a minute, and the driver tries again every five seconds.
 
 ```
 ERROR user.vantagenext: Could not open the port again: console1 port 22222 accepted the connection and did not answer (timed out).  If it is a Davis console, it wants type = ethernet.  Trying again in 5 seconds.
-INFO user.vantagenext: Advantage console console1: version 0.2, protocol 3.
+INFO user.vantagenext: Advantage console console1: version 0.2, protocol 9.
 INFO user.vantagenext: The port is open again.  It took 14 tries over 132 seconds.
 ```
 
@@ -326,30 +325,29 @@ again.  LOOP data then resumes from the last packet received, as after any reope
 
 ```
 ERROR user.vantagenext: Lost its place in what the console sends (a reply to ADVDMP was given up on); opening a new connection.
-INFO user.vantagenext: Advantage console console1: version 0.2, protocol 3.
+INFO user.vantagenext: Advantage console console1: version 0.2, protocol 9.
 ```
 
 **A console that closes the connection gets a new one.**  An advantage console closes every
-connection, and refuses new ones, while its receiver restarts, as it does for an upgrade.
-The driver's next read finds the connection closed, and its next command opens a new one,
-trying every five seconds until the console accepts it.  LOOP data resumes with the first
-packet the console makes once its receiver is back; the packets of the restart itself are
-not sent again, and the driver logs how many that was.  The first archive record after
-the restart covers only the time since it: from a console that speaks protocol 3 or later its
-`rxCheckPercent` is of that time and reads true, and from an earlier one it is against the
-whole interval and reads low.  A clock check or an archive download waits the restart out too, for up to
-about a minute, and then asks again.  A longer outage during a download ends as it does with
-any console that is down: the error goes to WeeWX, which waits 60 seconds and starts the
-driver again.  If the console answers by then, the driver catches up from the console's
+connection, and refuses new ones, while its receiver restarts, as it does for an upgrade.  The
+driver's next read finds the connection closed, and its next command opens a new one, trying
+every five seconds until the console accepts it.  LOOP data resumes with the first packet the
+console makes once its receiver is back; the packets of the restart itself are not sent again,
+and the driver logs how many that was.  The archive record of an interval with a restart in it
+holds what was heard before the restart and after it, and its `rxCheckPercent` is of the time
+the console was listening.  A clock check or an archive download waits the restart out too,
+for up to about a minute, and then asks again.  A longer outage during a download ends as it
+does with any console that is down: the error goes to WeeWX, which waits 60 seconds and starts
+the driver again.  If the console answers by then, the driver catches up from the console's
 archive; if it does not, WeeWX stops, unless `loop_on_init` is set in weewx.conf or something
 else restarts it.
 
 ```
 ERROR user.vantagenext: Lost the connection to the console (the console closed it).
-ERROR user.vantagenext: LOOP try #1; error: Expected 256 characters; got zero instead
-INFO user.vantagenext: genLoopPackets: Error: Expected 256 characters; got zero instead. (try 1)
+ERROR user.vantagenext: LOOP try #1; error: Expected 268 characters; got zero instead
+INFO user.vantagenext: genLoopPackets: Error: Expected 268 characters; got zero instead. (try 1)
 ERROR user.vantagenext: Could not open a new connection: [Errno 111] Connection refused.
-INFO user.vantagenext: Advantage console console1: version 0.2, protocol 3.
+INFO user.vantagenext: Advantage console console1: version 0.2, protocol 9.
 ```
 
 That is a restart the console finished within about fifteen seconds.  A longer one adds the
@@ -369,9 +367,9 @@ comes:
 ```
 ERROR user.vantagenext: Lost the connection to the console console1 (the console closed it).
 ERROR user.vantagenext: Could not open a new connection: console1 port 22222: [Errno 111] Connection refused.
-INFO user.vantagenext: Advantage console console2: version 0.2, protocol 7.
+INFO user.vantagenext: Advantage console console2: version 0.2, protocol 9.
 ERROR user.vantagenext: Reading the second console, console2: the first, console1, has been in trouble for 7 s (console1 port 22222: timed out).
-INFO user.vantagenext: Advantage console console1: version 0.2, protocol 7.
+INFO user.vantagenext: Advantage console console1: version 0.2, protocol 9.
 INFO user.vantagenext: Reading the first console, console1, again, after 181 s on the second.
 ```
 

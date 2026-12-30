@@ -74,10 +74,8 @@ Two more things matter to anyone keeping the clock:
 ## What a clock set costs
 
 Every archive record carries `rxCheckPercent`: how many of the ISS's packets the console
-received in that interval, against the number it should have.  (From an advantage console
-that speaks protocol 3 it is against the number due while the console listened, and a few
-records have none; from one that speaks protocol 4 it is the console's own count of both:
-see [An advantage console](installation.md#an-advantage-console).)  A
+received in that interval, against the number it should have.  (An advantage console
+counts both itself: see [An advantage console](installation.md#an-advantage-console).)  A
 sound link runs at 98 to 100 percent, record after record.  On these consoles a low record means one of two things.
 
 ### A clock set
@@ -532,15 +530,18 @@ keeps no `clock.json`.  (With `type = ethernet` the same console is a Davis cons
 driver, and its clock is kept as [a WeatherLinkIP's](#a-weatherlinkip) is.)
 
 What the driver does is check.  At every clock check it asks the console the time, and WeeWX
-logs the difference from the computer's clock as it always has:
+logs the difference from the computer's clock as it always has.  The two agree to within
+microseconds when both keep network time from a good time server on the same network, and
+typically to a few milliseconds from internet servers, so the line reads zero or close to it:
 
 ```
-INFO weewx.engine: Clock error is 0.02 seconds (positive is fast)
+INFO weewx.engine: Clock error is 0.00 seconds (positive is fast)
 ```
 
-That line is the one to watch.  The console is the one source of time, so a difference means
-that either its clock is wrong, and with it every time stored, or this computer's is, which
-changes none of them.  Two warnings go with it.
+A figure that is not close to zero means that a time service has stopped.  If it is the
+console's, every time stored is wrong by that much.  If it is this computer's, the times
+stored are still right, though a computer that falls more than twice `archive_delay` behind
+stores each record one archive interval late.  Two warnings go with it.
 
 The console says with each answer whether its clock is synchronized to its time source.  When
 it is not, the driver says so and still returns the time:

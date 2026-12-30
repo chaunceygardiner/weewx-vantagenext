@@ -198,9 +198,7 @@ its own data and keeps its own clock:
   [An advantage console](clock.md#an-advantage-console).
 - **`--info`** is headed `Advantage console settings:` and begins with who the console says
   it is (its name, its version and its protocol number) and, in one line, the Davis
-  console it answers the Davis commands as.  A console that says a later protocol than the
-  driver's is spoken to in the driver's, and the row says both:
-  `10 (this driver speaks 9 to it)`.  In place of the clock report it shows the
+  console it answers the Davis commands as.  In place of the clock report it shows the
   console's time, whether the console reports its clock synchronized, and the difference
   from this computer's clock
   ([An advantage console](clock.md#an-advantage-console)); `CONSOLE SETTINGS` has no
@@ -208,14 +206,8 @@ its own data and keeps its own clock:
   Davis console.
 - **`--dump`** asks for every archive record the console has with each record's own time,
   so the repeated hour of a fall back is stored as the two hours it was.  An advantage
-  console can hold years of records, far more than a Davis console's 2,560.  From one that
-  speaks protocol 2 the records carry its finer values, as a download's do, and from one
-  that speaks protocol 3 each has its own interval and its reception figure for the time
-  the console listened.  From one that speaks protocol 4 each has the console's own count
-  of every station's reception, from one that speaks protocol 5 its solar radiation and UV
-  finer, from one that speaks protocol 8 every extra temperature and humidity station, and
-  from one that speaks protocol 9 the UPS's values, THSW and the transmitters' battery
-  flags.
+  console never overwrites a record, where a Davis console keeps 2,560.  The records carry the
+  same fields and the same finer values as the records WeeWX downloads.
 
 Every other option sends the same Davis commands as to any console.  What differs is whose
 setting it changes.  With a second console named ([A second

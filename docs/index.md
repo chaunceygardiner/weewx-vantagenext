@@ -61,14 +61,13 @@ keeps the clock without that cost, and solves the specific problems below.
   readings.  A console the driver cannot steer and a clock lost to a power failure are set
   as before.  See [Keeping the console clock](clock.md).
 - **An advantage console, read in its own terms** (3.5).  An advantage console is a computer
-  that listens to the Davis transmitters itself and answers on the network as a console does;
-  the program it runs is still under development.
-  With `type = advantage` the driver takes every LOOP packet and archive record with the
-  console's own time on it, so a reading is counted in the same archive period by WeeWX and
-  by the console, the LOOP packets missed during a download or a lost connection are sent
-  again (those a restart of the console cost are logged instead), and there is no console
-  clock to steer.  A second advantage console can be named, which WeeWX reads while the first
-  does not answer ([A second console](installation.md#a-second-console)).
+  that listens to the Davis transmitters itself and answers on the network as a console does.
+  It is not generally available yet.  With `type = advantage` every packet has LOOP1 and
+  LOOP2 together, every two seconds, and a lot more; there is no going deaf at
+  midnight or when the clock is set, no LOOP packets are missed during a download, there is
+  no console clock to steer, and values come finer than a Davis console gives them.  A second
+  advantage console can be named, which WeeWX reads while the first does not answer
+  ([A second console](installation.md#a-second-console)).
   See [An advantage console](installation.md#an-advantage-console).
 - **The Davis sonic anemometer.**  Newer console firmware keeps the wind cup type in a
   place, and with a third value, that the built-in driver does not write.
